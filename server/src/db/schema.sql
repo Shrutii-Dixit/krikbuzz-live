@@ -1,0 +1,68 @@
+-- Plain SQL schema, applied on server startup. Safe to run repeatedly.
+CREATE TABLE IF NOT EXISTS users (
+  id SERIAL PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'fan' CHECK (role IN ('fan', 'admin')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS matches (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  current_loop INTEGER NOT NULL DEFAULT 1 CHECK (current_loop >= 1),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS balls (
+  seq BIGSERIAL PRIMARY KEY,
+  match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  loop INTEGER NOT NULL CHECK (loop >= 1),
+  innings INTEGER NOT NULL CHECK (innings IN (1, 2)),
+  over_number INTEGER NOT NULL CHECK (over_number >= 1),
+  ball_number INTEGER NOT NULL CHECK (ball_number >= 1),
+  runs INTEGER NOT NULL DEFAULT 0 CHECK (runs >= 0),
+  extra TEXT CHECK (extra IN ('wide', 'no_ball')),
+  wicket BOOLEAN NOT NULL DEFAULT FALSE,
+  batter TEXT NOT NULL,
+  bowler TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS balls_match_seq_idx ON balls (match_id, seq);
+CREATE INDEX IF NOT EXISTS balls_match_loop_idx ON balls (match_id, loop);
+
+CREATE TABLE IF NOT EXISTS predictions (
+  id BIGSERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  loop INTEGER NOT NULL CHECK (loop >= 1),
+  innings INTEGER NOT NULL CHECK (innings IN (1, 2)),
+  over_number INTEGER NOT NULL CHECK (over_number >= 1),
+  bucket TEXT NOT NULL CHECK (bucket IN ('0-5', '6-10', '11+')),
+  score INTEGER,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (user_id, match_id, loop, innings, over_number)
+);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id BIGSERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  text TEXT NOT NULL CHECK (char_length(text) BETWEEN 1 AND 200),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS chat_messages_match_created_idx ON chat_messages (match_id, created_at);
+
+CREATE TABLE IF NOT EXISTS commentary_cache (
+  id BIGSERIAL PRIMARY KEY,
+  match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  innings INTEGER NOT NULL CHECK (innings IN (1, 2)),
+  over_number INTEGER NOT NULL CHECK (over_number >= 1),
+  ball_number INTEGER NOT NULL CHECK (ball_number >= 1),
+  text TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (match_id, innings, over_number, ball_number)
+);
