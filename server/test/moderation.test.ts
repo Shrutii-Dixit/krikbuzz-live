@@ -1,9 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/config/env", () => ({
   env: { GROQ_API_KEY: undefined, GROQ_MODELS: undefined }
 }));
 
+import { resetGroqCooldowns } from "../src/ai/groq";
 import { checkWithLlm, isLocallyBlocked, moderateText } from "../src/chat/moderation";
 
 type FetchLike = typeof fetch;
@@ -17,6 +18,10 @@ function jsonResponse(status: number, content: string): Response {
 }
 
 describe("chat moderation", () => {
+  beforeEach(() => {
+    resetGroqCooldowns();
+  });
+
   it("blocks obvious abuse with the local blocklist", () => {
     expect(isLocallyBlocked("You are an IDIOT")).toBe(true);
     expect(isLocallyBlocked("fuck off")).toBe(true);
@@ -82,6 +87,56 @@ describe("chat moderation", () => {
 
     expect(blocked).toBe(false);
     expect(modelsSeen).toEqual(["model-a", "model-b"]);
+  });
+
+  it("skips a model during its 429 cooldown and sets reasoning_effort low for gpt-oss", async () => {
+    let currentTime = 1_000_000;
+    const calls: Array<{ body: { model: string; reasoning_effort?: string; max_tokens: number } }> =
+      [];
+    const fetchImpl: FetchLike = (async (_url: unknown, init?: { body?: string }) => {
+      const body = JSON.parse(String(init?.body)) as {
+        model: string;
+        reasoning_effort?: string;
+        max_tokens: number;
+      };
+      calls.push({ body });
+      if (body.model === "openai/gpt-oss-120b") {
+        return {
+          ok: false,
+          status: 429,
+          headers: new Headers({ "retry-after": "90" }),
+          json: async () => ({
+            error: { code: "rate_limit_exceeded", message: "Rate limit reached" }
+          })
+        } as Response;
+      }
+      return jsonResponse(200, "ALLOW");
+    }) as FetchLike;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    try {
+      const config = {
+        apiKey: "test-key",
+        models: ["openai/gpt-oss-120b", "model-b"],
+        fetchImpl,
+        now: () => currentTime
+      };
+      expect(await checkWithLlm("Hello", config)).toBe(false);
+      expect(calls.map((call) => call.body.model)).toEqual([
+        "openai/gpt-oss-120b",
+        "model-b"
+      ]);
+      expect(calls[0].body.reasoning_effort).toBe("low");
+      expect(calls[0].body.max_tokens).toBeGreaterThanOrEqual(500);
+
+      // Still inside the 90s cooldown: model-a is skipped.
+      currentTime += 30_000;
+      calls.length = 0;
+      expect(await checkWithLlm("Hello again", config)).toBe(false);
+      expect(calls.map((call) => call.body.model)).toEqual(["model-b"]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("falls back to allowed when the LLM times out", async () => {

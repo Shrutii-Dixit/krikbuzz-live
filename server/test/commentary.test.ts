@@ -23,7 +23,11 @@ vi.mock("../src/ai/groq", () => ({
 import { app } from "../src/app";
 import { onCommentary } from "../src/commentary/events";
 import type { CommentaryEntry } from "../src/commentary/entry";
-import { generateOverCommentary } from "../src/commentary/service";
+import {
+  COMMENTARY_LLM_MIN_INTERVAL_MS,
+  generateOverCommentary,
+  resetCommentaryLlmThrottle
+} from "../src/commentary/service";
 import { buildTemplateCommentary, computeOverStats } from "../src/commentary/stats";
 import type { OverEndInfo } from "../src/matches/simulator";
 
@@ -249,6 +253,7 @@ describe("generateOverCommentary", () => {
   beforeEach(() => {
     queryMock.mockReset();
     callGroqMock.mockReset();
+    resetCommentaryLlmThrottle();
     dbState.balls = [];
     dbState.cache = [];
     dbState.nextId = 1;
@@ -265,9 +270,11 @@ describe("generateOverCommentary", () => {
     seedOver();
     const { entries, unsubscribe } = broadcastCollector();
     const seenStats: unknown[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
     try {
       const result = await generateOverCommentary(info, {
+        hasWatchers: () => true,
         callLlm: async (stats) => {
           seenStats.push(stats);
           return "A solid over with 12 runs and 1 wicket, including a four and a six.";
@@ -299,7 +306,11 @@ describe("generateOverCommentary", () => {
         text: entries[1].text
       });
       expect(callGroqMock).not.toHaveBeenCalled();
+      const logs = log.mock.calls.flat().join("\n");
+      expect(logs).toContain("source=template");
+      expect(logs).toContain("source=llm");
     } finally {
+      log.mockRestore();
       unsubscribe();
     }
   });
@@ -312,13 +323,13 @@ describe("generateOverCommentary", () => {
       return "12 runs and 1 wicket from the over.";
     };
 
-    const first = await generateOverCommentary(info, { callLlm });
+    const first = await generateOverCommentary(info, { callLlm, hasWatchers: () => true });
     expect(llmCalls).toBe(1);
     expect(dbState.cache).toHaveLength(1);
 
     const { entries, unsubscribe } = broadcastCollector();
     try {
-      const second = await generateOverCommentary(info, { callLlm });
+      const second = await generateOverCommentary(info, { callLlm, hasWatchers: () => true });
       expect(llmCalls).toBe(1);
       expect(second).toEqual(first);
       expect(entries).toHaveLength(0);
@@ -332,24 +343,91 @@ describe("generateOverCommentary", () => {
     seedOver({ loop: 1 });
     seedOver({ loop: 2, startSeq: 100 });
     let llmCalls = 0;
+    let now = 1_000_000;
     const callLlm = async (): Promise<string> => {
       llmCalls += 1;
       return "12 runs and 1 wicket from the over.";
     };
+    const options = {
+      callLlm,
+      hasWatchers: () => true,
+      now: () => now
+    };
 
-    await generateOverCommentary(info, { callLlm });
-    await generateOverCommentary({ ...info, loop: 2 }, { callLlm });
+    await generateOverCommentary(info, options);
+    now += COMMENTARY_LLM_MIN_INTERVAL_MS;
+    await generateOverCommentary({ ...info, loop: 2 }, options);
 
     expect(llmCalls).toBe(2);
     expect(dbState.cache).toHaveLength(2);
     expect(dbState.cache.map((row) => row.loop)).toEqual([1, 2]);
   });
 
+  it("skips the LLM when no WebSocket client is watching the match", async () => {
+    seedOver();
+    let llmCalls = 0;
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const result = await generateOverCommentary(info, {
+        hasWatchers: () => false,
+        callLlm: async () => {
+          llmCalls += 1;
+          return "Should not be called";
+        }
+      });
+      expect(llmCalls).toBe(0);
+      expect(result?.text).toBe(TEMPLATE);
+      expect(dbState.cache).toHaveLength(1);
+      expect(dbState.cache[0].text).toBe(TEMPLATE);
+      expect(log.mock.calls.flat().join("\n")).toContain("source=template");
+      expect(warn.mock.calls.flat().join("\n")).toContain("no WebSocket watcher");
+    } finally {
+      log.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it("calls the LLM at most once every 2 minutes and keeps the template for other overs", async () => {
+    seedOver({ over: 1 });
+    seedOver({ over: 2, startSeq: 20 });
+    seedOver({ over: 3, startSeq: 40 });
+    let now = 1_000_000;
+    let llmCalls = 0;
+    const callLlm = async (): Promise<string> => {
+      llmCalls += 1;
+      return "12 runs and 1 wicket from the over.";
+    };
+    const options = { callLlm, hasWatchers: () => true, now: () => now };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    try {
+      await generateOverCommentary({ ...info, over: 1 }, options);
+      expect(llmCalls).toBe(1);
+
+      now += 60_000;
+      const second = await generateOverCommentary({ ...info, over: 2 }, options);
+      expect(llmCalls).toBe(1);
+      expect(second?.text).toContain("Over 2:");
+      expect(dbState.cache.find((row) => row.over_number === 2)?.text).toBe(second?.text);
+      expect(warn.mock.calls.flat().join("\n")).toContain("2-minute limit");
+
+      now += COMMENTARY_LLM_MIN_INTERVAL_MS;
+      await generateOverCommentary({ ...info, over: 3 }, options);
+      expect(llmCalls).toBe(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("falls back to the template when the LLM fails", async () => {
     seedOver();
     const { entries, unsubscribe } = broadcastCollector();
     try {
-      const result = await generateOverCommentary(info, { callLlm: async () => null });
+      const result = await generateOverCommentary(info, {
+        callLlm: async () => null,
+        hasWatchers: () => true
+      });
       expect(result?.text).toBe(TEMPLATE);
       expect(entries).toHaveLength(1);
       expect(entries[0].text).toBe(TEMPLATE);
@@ -365,7 +443,8 @@ describe("generateOverCommentary", () => {
     const { entries, unsubscribe } = broadcastCollector();
     try {
       const result = await generateOverCommentary(info, {
-        callLlm: async () => "Over 1 had 99 runs and 1 wicket."
+        callLlm: async () => "Over 1 had 99 runs and 1 wicket.",
+        hasWatchers: () => true
       });
       expect(result?.text).toBe(TEMPLATE);
       expect(entries).toHaveLength(1);
@@ -389,7 +468,8 @@ describe("generateOverCommentary", () => {
       const result = await generateOverCommentary(info, {
         callLlm: async () => {
           throw new Error("request timed out");
-        }
+        },
+        hasWatchers: () => true
       });
       expect(result?.text).toBe(TEMPLATE);
       expect(entries).toHaveLength(1);

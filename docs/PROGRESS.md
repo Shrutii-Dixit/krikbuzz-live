@@ -334,3 +334,27 @@ npm start
 - `npm test` passed: 113 tests in 14 files.
 - Direct Groq API probe with the configured models (no secrets printed) returned non-empty content with the new token limit.
 - No server was left running; live-link verification and README ticks remain with the owner after deploy.
+
+## Live quota, last-over Ask and player-card fixes
+
+Status: fixed locally; owner needs to deploy and verify on the live link.
+
+### Fixed
+- Groq quota protection for commentary (`server/src/commentary/service.ts`, `server/src/index.ts`, `server/src/ws/hub.ts`):
+  - `WsHub.watcherCount(matchId)` reports connected WebSocket clients; `index.ts` passes `hasWatchers: () => hub.watcherCount(matchId) > 0` to commentary.
+  - No watcher: commentary stays template only and logs `Commentary LLM skipped ... no WebSocket watcher`.
+  - At most one commentary LLM call every 2 minutes (`COMMENTARY_LLM_MIN_INTERVAL_MS = 120000`); overs inside that window keep the template and log `2-minute limit`. Still only one call per over via cache + in-flight dedupe.
+  - Every accepted line is logged with its source: `Commentary accepted for ...: source=template` or `source=llm`.
+- Groq 429 cooldown and reasoning settings (`server/src/ai/groq.ts`, `server/src/chat/moderation.ts`):
+  - After HTTP 429, that model is skipped until its retry-after passes. Parses the `Retry-After` header (seconds or HTTP date), falls back to Groq error wording like `try again in 2m59.952s`, then 60s. Cooldown map is shared by commentary, Ask and moderation.
+  - `gpt-oss` models now send `reasoning_effort: "low"`; max tokens kept at 500 (commentary, Ask, moderation) so content is not empty.
+  - Ask classification and chat moderation keep their existing non-AI fallbacks when models are cooling down or fail.
+- Ask last over (`server/src/ask/stats.ts`): `What happened in the last over?` now uses the last completed over (6 legal balls), ignoring an in-progress current over; answer includes innings, over number, runs and wickets. If no over is complete yet: `No completed over has been bowled in this match yet.`
+- Player card visibility (`client/src/pages/HomePage.tsx`, `client/src/components/EffectsOverlay.tsx`, `client/src/lib/effectsLayout.ts`): header height is measured with `ResizeObserver`; celebration overlays (including 50/100 player card) start below the sticky header instead of at `top-[30%]`, so the card is fully visible and the score is never hidden.
+- README design decisions document the 2-minute/watcher quota limit, 429 cooldown, `reasoning_effort`, source logs and fallbacks.
+- Tests added: Groq 429 cooldown/retry-after parsing, gpt-oss `reasoning_effort` + max_tokens, moderation cooldown/reasoning_effort, commentary no-watcher skip, 2-minute throttle, source logs, WS watcher count, Ask last-completed-over and no-completed-over cases, overlay layout offset. Total: 123 tests in 15 files.
+
+### Verified locally
+- `npm run build` passed (client `tsc -b && vite build`, server `tsc -p tsconfig.json`).
+- `npm test` passed: 123 tests in 15 files.
+- No server was left running; live-link verification (including Render logs and 360px player-card check) remains with the owner after deploy.

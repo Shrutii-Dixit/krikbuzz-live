@@ -1,13 +1,15 @@
 import type { RefObject } from "react";
 import type { ActiveEffect } from "../hooks/useMatchEffects";
+import { effectOverlayTop } from "../lib/effectsLayout";
 import { playerName, teamShortName } from "../lib/presentation";
 
 interface EffectsOverlayProps {
   effect: ActiveEffect | null;
   canvasRef: RefObject<HTMLCanvasElement>;
+  headerHeight: number;
 }
 
-export function EffectsOverlay({ effect, canvasRef }: EffectsOverlayProps) {
+export function EffectsOverlay({ effect, canvasRef, headerHeight }: EffectsOverlayProps) {
   return (
     <>
       {/* Decorative canvas stays behind the sticky score header and never catches taps. */}
@@ -20,7 +22,9 @@ export function EffectsOverlay({ effect, canvasRef }: EffectsOverlayProps) {
       {effect ? (
         <div
           aria-hidden="true"
-          className="pointer-events-none fixed inset-x-0 top-[30%] z-30 flex -translate-y-1/2 justify-center px-4"
+          data-testid="effects-overlay"
+          className="pointer-events-none fixed inset-x-0 z-30 flex justify-center px-4"
+          style={{ top: `${effectOverlayTop(headerHeight)}px` }}
         >
           {effect.kind === "four" ? (
             <div

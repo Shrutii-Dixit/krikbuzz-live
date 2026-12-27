@@ -17,6 +17,20 @@ import {
 
 type LlmCall = (stats: OverStats) => Promise<string | null>;
 
+export interface CommentaryOptions {
+  callLlm?: LlmCall;
+  hasWatchers?: () => boolean;
+  now?: () => number;
+}
+
+// Limit commentary LLM calls to protect the small Groq free quota.
+export const COMMENTARY_LLM_MIN_INTERVAL_MS = 2 * 60 * 1000;
+let lastCommentaryLlmAttemptAt: number | null = null;
+
+export function resetCommentaryLlmThrottle(): void {
+  lastCommentaryLlmAttemptAt = null;
+}
+
 const COMMENTARY_COLUMNS = `
   id, match_id, loop, innings, over_number, ball_number, text, created_at
 `;
@@ -77,7 +91,7 @@ const inFlight = new Map<string, Promise<CommentaryEntry | null>>();
 // once; the AI line then replaces it only when valid and grounded in the stats.
 export function generateOverCommentary(
   info: OverEndInfo,
-  options: { callLlm?: LlmCall } = {}
+  options: CommentaryOptions = {}
 ): Promise<CommentaryEntry | null> {
   const key = `${info.matchId}:loop${info.loop}:innings${info.innings}:over${info.over}`;
   const existing = inFlight.get(key);
@@ -94,7 +108,7 @@ export function generateOverCommentary(
 
 async function run(
   info: OverEndInfo,
-  options: { callLlm?: LlmCall },
+  options: CommentaryOptions,
   key: string
 ): Promise<CommentaryEntry | null> {
   const cached = await findCached(info);
@@ -124,6 +138,30 @@ async function run(
   const template = buildTemplateCommentary(stats);
   const entry = await upsertCache(info, template);
   notifyCommentary(entry);
+  console.log(`Commentary accepted for ${key}: source=template`);
+
+  // Save free Groq quota: no watcher or within the 2-minute window keeps template.
+  const hasWatchers = options.hasWatchers ?? (() => false);
+  if (!hasWatchers()) {
+    console.warn(`Commentary LLM skipped for ${key}: no WebSocket watcher; keeping template`);
+    return entry;
+  }
+
+  const now = options.now ?? Date.now;
+  const nowMs = now();
+  if (
+    lastCommentaryLlmAttemptAt !== null &&
+    nowMs - lastCommentaryLlmAttemptAt < COMMENTARY_LLM_MIN_INTERVAL_MS
+  ) {
+    const waitSeconds = Math.ceil(
+      (COMMENTARY_LLM_MIN_INTERVAL_MS - (nowMs - lastCommentaryLlmAttemptAt)) / 1000
+    );
+    console.warn(
+      `Commentary LLM skipped for ${key}: 2-minute limit (${waitSeconds}s left); keeping template`
+    );
+    return entry;
+  }
+  lastCommentaryLlmAttemptAt = nowMs;
 
   const callLlm = options.callLlm ?? callGroqForCommentary;
   let raw: string | null = null;
@@ -166,6 +204,6 @@ async function run(
 
   const updated = await upsertCache(info, cleaned);
   notifyCommentary(updated);
-  console.log(`Commentary AI accepted for ${key}`);
+  console.log(`Commentary accepted for ${key}: source=llm`);
   return updated;
 }

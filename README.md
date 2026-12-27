@@ -160,7 +160,7 @@ Connect to `/ws?matchId=demo&since=<seq>`.
 
 **No invented numbers.** Code and SQL calculate every statistic. The LLM only identifies the type of question, and answers are built from templates. Questions the data cannot answer are refused. Commentary containing a number that is not in the ball data is rejected. This check cannot catch a wrong name or event.
 
-**AI never blocks the feed.** Each ball gets a template line at once. AI commentary is generated in the background, one call per over, and cached for later loops to stay within free LLM quotas.
+**AI never blocks the feed.** Each over gets a template line at once. AI commentary is generated in the background only when at least one WebSocket client is watching the match, and at most once every 2 minutes; other overs keep the template. This protects the Groq free quota (about 10 requests/minute and 100 requests/day per model) for judges. A model that returns HTTP 429 is skipped until its `Retry-After` cooldown passes. For `gpt-oss` reasoning models the request sets `reasoning_effort: "low"` and keeps a token cap high enough to avoid empty replies. Still at most one commentary call per over, cached for later loops. Accepted commentary lines are logged with `source=llm` or `source=template`.
 
 **Moderation with a fallback.** A local blocklist runs first, then an LLM check with a timeout. If the LLM is unavailable, the blocklist still applies.
 

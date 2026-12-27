@@ -12,7 +12,12 @@ export interface MatchStats {
   progress: ReturnType<typeof getMatchProgress>;
   boundaries: { fours: number; sixes: number };
   extras: { wides: number; noBalls: number };
-  lastOver: { over: number; runs: number; wickets: number } | null;
+  lastOver: {
+    innings: number;
+    over: number;
+    runs: number;
+    wickets: number;
+  } | null;
 }
 
 export const REFUSAL_ANSWER =
@@ -33,15 +38,28 @@ export function buildMatchStats(
   const wides = inningsBalls.filter((ball) => ball.extra === "wide").length;
   const noBalls = inningsBalls.filter((ball) => ball.extra === "no_ball").length;
 
+  // Last completed over means 6 legal balls, even if the next over has started.
   let lastOver: MatchStats["lastOver"] = null;
-  if (inningsBalls.length > 0) {
-    const overNumber = Math.max(...inningsBalls.map((ball) => ball.over));
-    const overBalls = inningsBalls.filter((ball) => ball.over === overNumber);
-    lastOver = {
-      over: overNumber,
-      runs: overBalls.reduce((sum, ball) => sum + ball.runs, 0),
-      wickets: overBalls.filter((ball) => ball.wicket).length
-    };
+  const overs = new Map<string, Ball[]>();
+  for (const ball of balls) {
+    const key = `${ball.innings}:${ball.over}`;
+    const group = overs.get(key);
+    if (group) {
+      group.push(ball);
+    } else {
+      overs.set(key, [ball]);
+    }
+  }
+  for (const overBalls of overs.values()) {
+    const legalBalls = overBalls.filter((ball) => ball.extra === null).length;
+    if (legalBalls >= 6) {
+      lastOver = {
+        innings: overBalls[0].innings,
+        over: overBalls[0].over,
+        runs: overBalls.reduce((sum, ball) => sum + ball.runs, 0),
+        wickets: overBalls.filter((ball) => ball.wicket).length
+      };
+    }
   }
 
   return {
@@ -84,11 +102,13 @@ export function answerQuestion(type: QuestionType, stats: MatchStats): string {
       const extraBalls = remaining % 6;
       return `There ${remaining === 1 ? "is" : "are"} ${plural(remaining, "legal ball")} left (${remainingOvers}.${extraBalls} overs) in this innings.`;
     }
-    case "last_over":
+    case "last_over": {
       if (!stats.lastOver) {
-        return "No balls have been bowled in this innings yet.";
+        return "No completed over has been bowled in this match yet.";
       }
-      return `In over ${stats.lastOver.over}, there have been ${plural(stats.lastOver.runs, "run")} and ${plural(stats.lastOver.wickets, "wicket")} so far.`;
+      const lastInningsLabel = stats.lastOver.innings === 1 ? "1st innings" : "2nd innings";
+      return `The last completed over was over ${stats.lastOver.over} (${lastInningsLabel}): ${plural(stats.lastOver.runs, "run")} and ${plural(stats.lastOver.wickets, "wicket")}.`;
+    }
     case "target":
       if (!stats.progress.firstComplete) {
         return "The first innings is not complete yet, so there is no target.";

@@ -173,6 +173,18 @@ describe("WebSocket hub", () => {
     ws.close();
   });
 
+  it("tracks how many WebSocket clients are watching each match", async () => {
+    const base = await startServer();
+    expect(hub?.watcherCount("demo")).toBe(0);
+
+    const ws = await connect(`${base}/ws?matchId=demo`);
+    expect(hub?.watcherCount("demo")).toBe(1);
+    expect(hub?.watcherCount("other")).toBe(0);
+
+    ws.close();
+    await waitFor(() => hub?.watcherCount("demo") === 0);
+  });
+
   it("without since sends only live balls", async () => {
     const base = await startServer();
     const ws = await connect(`${base}/ws?matchId=demo`);

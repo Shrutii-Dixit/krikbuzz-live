@@ -60,6 +60,7 @@ function ballMessage(ball: Ball, replayed = false): string {
 
 export interface WsHub {
   wss: WebSocketServer;
+  watcherCount: (matchId: string) => number;
   close: () => Promise<void>;
 }
 
@@ -320,6 +321,9 @@ export function attachWebSocket(server: Server): WsHub {
 
   return {
     wss,
+    watcherCount(matchId: string) {
+      return byMatch.get(matchId)?.size ?? 0;
+    },
     async close() {
       if (closing) {
         return;

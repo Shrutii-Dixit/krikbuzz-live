@@ -76,6 +76,8 @@ export default function HomePage() {
     typeof navigator === "undefined" ? true : navigator.onLine
   );
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const [headerHeight, setHeaderHeight] = useState(0);
 
   const {
     match,
@@ -123,6 +125,23 @@ export default function HomePage() {
     };
   }, []);
 
+  // Keep celebration overlays below the sticky score header as its height changes.
+  useEffect(() => {
+    const header = headerRef.current;
+    if (!header) {
+      return;
+    }
+    const updateHeight = () => setHeaderHeight(header.getBoundingClientRect().height);
+    updateHeight();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", updateHeight);
+      return () => window.removeEventListener("resize", updateHeight);
+    }
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(header);
+    return () => observer.disconnect();
+  }, []);
+
   useEffect(() => {
     if (auth) {
       setShowAuth(false);
@@ -157,7 +176,10 @@ export default function HomePage() {
       </p>
 
       <div className="mx-auto flex min-h-screen w-full max-w-md flex-col sm:max-w-2xl">
-        <header className="sticky top-0 z-40 border-b border-stadium-800/90 bg-stadium-950/95 px-3 pb-2.5 pt-2 backdrop-blur">
+        <header
+          ref={headerRef}
+          className="sticky top-0 z-40 border-b border-stadium-800/90 bg-stadium-950/95 px-3 pb-2.5 pt-2 backdrop-blur"
+        >
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <p className="text-[10px] font-black uppercase tracking-[0.22em] text-volt">
@@ -352,7 +374,7 @@ export default function HomePage() {
         </div>
       </div>
 
-      <EffectsOverlay effect={effect} canvasRef={canvasRef} />
+      <EffectsOverlay effect={effect} canvasRef={canvasRef} headerHeight={headerHeight} />
     </main>
   );
 }

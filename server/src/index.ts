@@ -16,7 +16,10 @@ async function main(): Promise<void> {
 
   // Fire-and-forget: commentary never delays ball storage or WebSocket delivery.
   const unsubscribeOverEnd = onOverEnd((info) => {
-    void generateOverCommentary(info).catch((error: unknown) => {
+    void generateOverCommentary(info, {
+      // Only spend LLM quota when someone is actually watching this match.
+      hasWatchers: () => hub.watcherCount(info.matchId) > 0
+    }).catch((error: unknown) => {
       console.error(
         "Commentary generation failed:",
         error instanceof Error ? error.message : error

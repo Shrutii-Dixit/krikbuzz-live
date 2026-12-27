@@ -1,4 +1,10 @@
 import { env } from "../config/env";
+import {
+  modelCooldownRemainingMs,
+  parseRetryAfterMs,
+  reasoningEffortForModel,
+  setModelCooldown
+} from "../ai/groq";
 
 // Local blocklist runs first so obvious abuse never reaches the LLM.
 const BLOCKED_WORDS = new Set([
@@ -56,6 +62,7 @@ export interface LlmModerationConfig {
   models: string[];
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  now?: () => number;
 }
 
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
@@ -84,10 +91,22 @@ export async function checkWithLlm(
 
   const fetchImpl = config.fetchImpl ?? fetch;
   const timeoutMs = config.timeoutMs ?? MODERATION_TIMEOUT_MS;
+  const now = config.now ?? Date.now;
 
   for (const model of config.models) {
+    const coolingRemaining = modelCooldownRemainingMs(model, now());
+    if (coolingRemaining > 0) {
+      console.warn(
+        `Groq moderation model ${model} skipped: cooling down for ${Math.ceil(
+          coolingRemaining / 1000
+        )}s after a 429`
+      );
+      continue;
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const reasoningEffort = reasoningEffortForModel(model);
     try {
       const response = await fetchImpl(GROQ_URL, {
         method: "POST",
@@ -99,7 +118,8 @@ export async function checkWithLlm(
           model,
           temperature: 0,
           // Reasoning models spend hidden tokens before writing ALLOW/BLOCK.
-          max_tokens: 300,
+          max_tokens: 500,
+          ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
           messages: [
             {
               role: "system",
@@ -113,6 +133,22 @@ export async function checkWithLlm(
       });
 
       if (!response.ok) {
+        if (response.status === 429) {
+          let errorMessage: string | undefined;
+          try {
+            const body = (await response.json()) as { error?: { message?: string } };
+            errorMessage = body?.error?.message;
+          } catch {
+            errorMessage = undefined;
+          }
+          const waitMs = parseRetryAfterMs(response.headers, errorMessage, now());
+          setModelCooldown(model, waitMs, now());
+          console.warn(
+            `Groq moderation model ${model} rate limited (HTTP 429); cooling down for ${Math.ceil(
+              waitMs / 1000
+            )}s`
+          );
+        }
         continue;
       }
 

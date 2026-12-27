@@ -179,7 +179,7 @@ describe("POST /api/matches/:id/ask", () => {
       ["extras", "This innings has 0 wides and 0 no-balls."],
       [
         "last_over",
-        "In over 2, there have been 8 runs and 0 wickets so far."
+        "The last completed over was over 1 (1st innings): 12 runs and 1 wicket."
       ],
       [
         "innings_scores",
@@ -194,6 +194,32 @@ describe("POST /api/matches/:id/ask", () => {
       const response = await ask(`Question about ${type}`);
       expect(response.body.answer).toBe(expected);
     }
+  });
+
+  it("answers 'What happened in the last over?' for the last completed over", async () => {
+    // Over 1 is complete; over 2 has only 2 balls so far (20/1 after 1.2 overs).
+    callGroqMock.mockResolvedValue(null);
+
+    const response = await ask("What happened in the last over?");
+
+    expect(response.status).toBe(200);
+    expect(response.body.answer).toBe(
+      "The last completed over was over 1 (1st innings): 12 runs and 1 wicket."
+    );
+  });
+
+  it("says when no over has been completed yet", async () => {
+    dbState.balls = [
+      ball({ seq: 1, over: 1, ball: 1, runs: 4 }),
+      ball({ seq: 2, over: 1, ball: 2, runs: 1 }),
+      ball({ seq: 3, over: 1, ball: 3, runs: 0, extra: "wide" })
+    ];
+    callGroqMock.mockResolvedValueOnce("last_over");
+
+    const response = await ask("What happened in the last over?");
+
+    expect(response.status).toBe(200);
+    expect(response.body.answer).toBe("No completed over has been bowled in this match yet.");
   });
 
   it("answers balls left and target from code without inventing numbers", async () => {
