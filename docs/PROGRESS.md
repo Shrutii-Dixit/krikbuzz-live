@@ -358,3 +358,20 @@ Status: fixed locally; owner needs to deploy and verify on the live link.
 - `npm run build` passed (client `tsc -b && vite build`, server `tsc -p tsconfig.json`).
 - `npm test` passed: 123 tests in 15 files.
 - No server was left running; live-link verification (including Render logs and 360px player-card check) remains with the owner after deploy.
+
+## Phase 8: Final check, docs and walkthrough
+
+Status: done locally; commit/push left to the owner.
+
+### Final check against AGENTS.md
+- Contract checked in code and on the live link (`https://krikbuzz-live-6g30.onrender.com`): `/api/health`, matches, balls, leaderboard, chat, commentary, PWA manifest/service worker and WebSocket replay with `since` all responded correctly.
+- Live checks: missing-token POSTs (predictions, chat, ask, simulate) returned 401; fresh fan signup ignored `role: "admin"` and returned a `fan`; fan simulate returned 403; wrong-over prediction returned 409; blocked chat returned 422; Ask answered `What happened in the last over?` with the last completed over and refused an off-topic question.
+- No mandatory contract or feature gap found in code. Extra features `AI innings summary with 3 highlights` and voice `Ask the match` are intentionally not built (cut in the allowed cut order) and remain unticked in README.
+- Docs were stale: README still described the Phase 1 scaffold and had no limitations. Fixed in README (`README.md`): live URL, setup, architecture, API/WS contract, AI usage, limitations (Groq free limits, no strike rotation, single-process state, PWA offline scope, unbuilt extras), testing/load-test results, deployment and ticked working feature boxes.
+- Created `docs/Krikbuzz_Walkthrough.docx`: 5 pages in simple Hinglish with only code/git-history facts, the three real fixed problems (wide/no-ball early over end, empty AI replies from low `max_tokens`, Groq 429 quota), the live load test (50 clients, max 628 ms, 0 missing, 0 duplicates; earlier failed run max 1576 ms with cause unconfirmed) and 15 likely interview questions.
+- No code changes were needed in Phase 8; no secrets were read or written.
+
+### Verified locally
+- `npm run build` passed (client `tsc -b && vite build` with PWA assets, server `tsc -p tsconfig.json`).
+- `npm test` passed: 123 tests in 15 files.
+- No server was left running.

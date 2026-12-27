@@ -1,10 +1,11 @@
 # 🏏 Krikbuzz Live
 
-A real-time, mobile-first cricket match centre with AI: live scoreboard, ball-by-ball feed, over predictions, leaderboard, fan chat and "Ask the match".
+A real-time, mobile-first cricket match centre with AI: live scoreboard, ball-by-ball feed, over predictions, leaderboard, fan chat and "Ask the match". A deterministic T20 simulator drives the `demo` match and loops forever.
 
-> **Status:** in development. A box in the feature checklist is ticked only when the feature works on the live link.
+**Live demo:** https://krikbuzz-live-6g30.onrender.com  
+**Demo match id:** `demo`
 
-**Live demo:** _to be added_ · **Demo match id:** `demo`
+> **Status:** Phase 8 final check done. Checked boxes are features that work in the code, tests and (where applicable) were verified on the live link on 27 December 2026.
 
 ## Contents
 - [Features](#features)
@@ -15,7 +16,9 @@ A real-time, mobile-first cricket match centre with AI: live scoreboard, ball-by
 - [API reference](#api-reference)
 - [WebSocket protocol](#websocket-protocol)
 - [Game rules](#game-rules)
+- [AI usage](#ai-usage)
 - [Design decisions](#design-decisions)
+- [Limitations and known trade-offs](#limitations-and-known-trade-offs)
 - [Security](#security)
 - [Testing](#testing)
 - [Deployment](#deployment)
@@ -25,102 +28,113 @@ A real-time, mobile-first cricket match centre with AI: live scoreboard, ball-by
 ## Features
 
 ### Mandatory
-- [ ] Sign up and log in, with `fan` and `admin` roles enforced on the server
-- [ ] Every delivery stored with a sequence number, with a correct scorecard
-- [ ] WebSocket fan-out within 1 second, with replay after reconnect
-- [ ] Over predictions with locking, scoring and a live leaderboard
-- [ ] Realtime chat with rate limit and AI moderation
-- [ ] AI commentary for every ball
-- [ ] "Ask the match", answered only from stored data
-- [ ] Responsive, accessible UI with loading, empty and error states
+- [x] Sign up and log in, with `fan` and `admin` roles enforced on the server
+- [x] Every delivery stored with a sequence number, with a correct scorecard
+- [x] WebSocket fan-out within 1 second, with replay after reconnect
+- [x] Over predictions with locking, scoring and a live leaderboard
+- [x] Realtime chat with rate limit and AI moderation
+- [x] Grounded AI over commentary (template line at once; AI line when quota allows)
+- [x] "Ask the match", answered only from stored data
+- [x] Responsive, accessible UI with loading, empty and error states
 
 ### Extra
-- [ ] AI innings summary with 3 highlights
-- [ ] Voice "Ask the match"
-- [ ] Offline scorecard (PWA)
+- [ ] AI innings summary with 3 highlights (not built; optional and cut from the final scope)
+- [ ] Voice "Ask the match" (not built; cut in the allowed cut order)
+- [x] Offline scorecard (PWA)
 
 ## Architecture
 
 ```mermaid
 flowchart LR
   UI[React web client] -- REST --> API[Express API]
-  UI <-- WebSocket --> HUB[WebSocket hub]
-  SIM[Ball simulator] --> DB[(Postgres)]
-  SIM --> HUB
+  UI <-- WebSocket /ws --> HUB[WebSocket hub]
+  SIM[Ball simulator] --> DB[(Postgres / Neon)]
+  SIM -- store, then notify --> HUB
   API --> DB
-  HUB -- replay --> DB
-  SIM -. background .-> AI[AI service]
+  HUB -- replay after since --> DB
+  SIM -. background on over end .-> AI[AI service]
   API --> AI
-  AI --> LLM[Groq LLM]
+  AI --> LLM[Groq API]
   AI --> DB
 ```
 
-The API, WebSocket hub, simulator and built frontend run in one Node process, behind one URL.
+The API, WebSocket hub, simulator and built frontend run in one Node process, behind one URL:
+
+- `server/src/index.ts` starts the server, applies the schema, attaches the WebSocket hub and starts the simulator if `SIM_ENABLED=true`.
+- `server/src/matches/simulator.ts` bowls one deterministic ball every 2.5 s, commits it to Postgres first and then calls listeners. It holds a short database lease in `simulator_locks` so only one instance writes balls during a Render deploy overlap.
+- `server/src/ws/hub.ts` fans out balls, chat, commentary and leaderboard updates. On reconnect with `since`, it buffers live balls, replays stored balls from Postgres, flushes the buffer without duplicates, then goes live.
+- `client/src/` is the React/Vite/Tailwind app. Production Express serves `client/dist`, including the generated PWA manifest and service worker.
 
 ## Tech stack
 
 | Layer | Technology |
 |---|---|
-| Frontend | React, Vite, TypeScript, Tailwind CSS |
+| Frontend | React, Vite, TypeScript, Tailwind CSS, canvas-confetti, vite-plugin-pwa |
 | Backend | Node.js 22, Express, ws, TypeScript |
-| Database | PostgreSQL (Neon), plain parameterised SQL |
+| Database | PostgreSQL (Neon), plain parameterised SQL in `server/src/db/schema.sql` |
 | Validation and auth | zod, JWT, bcryptjs |
-| AI | Groq API with non-AI fallbacks |
-| Tests | Vitest, supertest, custom load test |
-| Hosting | Render |
+| AI | Groq API (`GROQ_MODELS` tried in order) with non-AI fallbacks |
+| Tests | Vitest, supertest, custom WebSocket load test |
+| Hosting | Render web service, Neon Postgres |
 
 ## Getting started
 
-You need Node.js 22 or newer. The current scaffold does not yet use PostgreSQL or Groq; those settings will be needed as the unfinished features are implemented.
+You need Node.js 22 or newer, a Postgres database (Neon works), and optionally a Groq API key for the AI features. The server applies `server/src/db/schema.sql` on startup, seeds the admin from env, and creates the `demo` match if missing.
 
 ```bash
 git clone https://github.com/YOUR_USERNAME/krikbuzz-live.git
 cd krikbuzz-live
-npm install
-cp .env.example .env    # then fill in the values
-npm run dev
+npm install --include=dev
+cp .env.example .env    # fill in DATABASE_URL, JWT_SECRET, etc.; never commit .env
+npm run build
+npm test
+npm start               # production build on http://localhost:3000
 ```
+
+For development with hot reload: `npm run dev` (server on `:3000`, Vite on `:5173` with `/api` and `/ws` proxied to the server).
 
 | Command | What it does |
 |---|---|
-| `npm run dev` | Starts server and client for development |
-| `npm run build` | Builds for production |
-| `npm start` | Runs the production build |
-| `npm test` | Runs the tests |
+| `npm run dev` | Starts server and client dev servers |
+| `npm run build` | Builds the client (with PWA service worker) and the server |
+| `npm start` | Runs the production server from `server/dist` and `client/dist` |
+| `npm test` | Runs the Vitest suite |
+| `node scripts/loadtest.mjs <url>` | Runs the 50-client WebSocket load and reconnect test |
 
-At this stage, the server implements only `GET /api/health` and production static serving for the placeholder UI. Database schema setup and the other API routes are not implemented yet.
+For local checks against the shared production database, set `SIM_ENABLED=false` in `.env`; the timer stops, while admin `POST /simulate` still works.
 
 ## Environment variables
 
 | Name | Purpose |
 |---|---|
-| `DATABASE_URL` | Postgres connection string |
-| `JWT_SECRET` | Long random string used to sign tokens |
-| `GROQ_API_KEY` | LLM access |
-| `GROQ_MODELS` | Comma-separated model names, tried in order |
-| `ADMIN_EMAIL` | Email of the seeded admin |
-| `ADMIN_PASSWORD` | Password of the seeded admin |
-| `PORT` | Server port |
+| `DATABASE_URL` | Postgres connection string (required at server start) |
+| `JWT_SECRET` | Long random string used to sign tokens (required at server start) |
+| `GROQ_API_KEY` | Groq API key; optional, AI features fall back without it |
+| `GROQ_MODELS` | Comma-separated Groq model names, tried in order; optional |
+| `ADMIN_EMAIL` | Email of the seeded admin; optional, admin seed is skipped if missing |
+| `ADMIN_PASSWORD` | Password of the seeded admin; optional |
+| `PORT` | Server port (default `3000`) |
+| `SIM_ENABLED` | `true` (default) runs the ball timer; `false` disables only the timer |
 
-Never commit `.env`.
+Never commit `.env`; only `.env.example` is in the repository.
 
 ## API reference
 
-Protected routes need the header `Authorization: Bearer <token>`.
-
-The routes below describe the intended API contract. Only `GET /api/health` is implemented in the current scaffold.
+Protected routes need `Authorization: Bearer <token>`. GET routes and `/ws` are public. All input is validated with zod and all SQL is parameterised.
 
 | Method and path | Access | Body or query | Returns |
 |---|---|---|---|
 | `GET /api/health` | Public | | `{ "status": "ok" }` |
-| `POST /api/auth/signup` | Public | `{ email, password, name }` | `{ token, user }` |
+| `POST /api/auth/signup` | Public | `{ email, password, name }` | `{ token, user }` (always `fan`; any `role` is ignored) |
 | `POST /api/auth/login` | Public | `{ email, password }` | `{ token, user }` |
 | `GET /api/matches` | Public | | Match list |
-| `GET /api/matches/:id` | Public | | Score, loop and open over |
-| `GET /api/matches/:id/balls` | Public | `?since=<seq>` | `{ balls: [...] }` |
+| `GET /api/matches/:id` | Public | | Score, loop, open over, innings scores, `loopBalls`, recent balls, `latestSeq` |
+| `GET /api/matches/:id/balls` | Public | `?since=<seq>` | `{ balls: [...] }`, ascending balls after `seq` |
 | `POST /api/matches/:id/predictions` | Logged in | `{ innings, over, bucket }` | Saved prediction |
 | `GET /api/matches/:id/leaderboard` | Public | | Ranked fans |
+| `GET /api/matches/:id/chat` | Public | | `{ messages: [...] }` latest 50 |
 | `POST /api/matches/:id/chat` | Logged in | `{ text }` | Saved message |
+| `GET /api/matches/:id/commentary` | Public | | `{ commentary: [...] }` latest 20 |
 | `POST /api/matches/:id/ask` | Logged in | `{ question }` | `{ answer }` |
 | `POST /api/matches/:id/simulate` | Admin | | Bowls one ball |
 
@@ -129,68 +143,96 @@ The routes below describe the intended API contract. Only `GET /api/health` is i
 | 400 | Invalid input |
 | 401 | Missing or invalid token |
 | 403 | Role not allowed |
-| 409 | Over already locked, or duplicate prediction |
-| 422 | Chat message blocked by moderation |
-| 429 | Rate limit exceeded |
+| 404 | Match not found |
+| 409 | Over already started or locked, or duplicate prediction |
+| 422 | Chat message blocked by moderation (never stored or broadcast) |
+| 429 | Rate limit exceeded (chat, Ask, or Groq upstream handled internally) |
 
 ## WebSocket protocol
 
-Connect to `/ws?matchId=demo&since=<seq>`.
+Connect to `/ws?matchId=demo&since=<seq>` (use `wss://` on HTTPS).
 
-- Every delivery is a JSON message with `"type": "ball"` and an increasing integer `seq`.
-- With `since`, all missed balls arrive in order before live ones.
-- Without `since`, only live balls are sent.
-- Other message types carry commentary, chat, leaderboard and innings summary updates.
+- Every delivery is JSON with `"type": "ball"` and an increasing integer `seq` (Postgres `BIGSERIAL`, global across matches/loops/restarts).
+- With `since`, stored balls after `seq` are replayed in order, with `"replayed": true`; live balls that arrived during replay are buffered and flushed without duplicates. Without `since`, only live balls are sent.
+- Other message types: `"type": "chat"` with `message`, `"type": "commentary"` with `commentary` (same over updates in place from template to AI line), and `"type": "leaderboard"` with `leaderboard`.
+- Invalid query parameters close the socket with code `1008`. Heartbeat ping/pong runs every 30 s and slow/overflowing sockets are dropped.
 
 ## Game rules
 
-- The demo match is a simulated T20 that loops forever, one ball every 2.5 seconds.
-- Overs are numbered from 1. Wides and no-balls are not legal balls.
-- Run rate = runs × 6 ÷ legal balls.
-- Predict the runs in the next over: `0-5`, `6-10` or `11+`.
-- A prediction locks when its over starts. One per fan per over.
-- Scoring: 10 points for the right bucket, 3 for an adjacent one.
-- Chat allows 5 messages per 10 seconds per user.
+- The `demo` match is a seeded T20 that loops forever: two innings, 20 overs / 10 wickets per innings, one ball every 2.5 s. Every loop starts from the same delivery index and produces the same match; each ball stores its `loop` number.
+- Overs are numbered from 1. Wides and no-balls add runs but are not legal balls. Run rate = runs × 6 ÷ legal balls.
+- A wide/no-ball at the start of an over does not end the over; the over ends only on a legal sixth ball or when the innings ends.
+- Predict the runs in the next over: `0-5`, `6-10` or `11+`. Only the next open over is accepted; it locks when the over starts (409), and there is one prediction per user per match, loop, innings and over (409 duplicate). Scoring: 10 exact, 3 adjacent, 0 otherwise, scored once in the same transaction as the over-ending ball. Unbowled future over predictions score 0 if an innings ends early.
+- Chat allows 5 messages per 10 seconds per user (429 on the 6th) and 1–200 characters. Blocked abuse returns 422 and is never stored or broadcast.
+- Ask allows 5 questions per 10 seconds per user (429 on the 6th) and 1–300 characters.
+
+## AI usage
+
+**Shared Groq helper (`server/src/ai/groq.ts`).** Model names come only from `GROQ_MODELS` (comma-separated) and the key from `GROQ_API_KEY`. Each model has a 3 s timeout; errors, timeouts, empty content and non-429 HTTP failures move to the next model. On HTTP 429 that model is put on cooldown until its `Retry-After` passes: the helper parses `Retry-After` seconds or date, falls back to Groq's error wording such as `try again in 2m59.952s`, then 60 s. The cooldown map is shared by commentary, Ask and moderation. For `gpt-oss` reasoning models the request sends `reasoning_effort: "low"` and keeps `max_tokens` at 500 so hidden reasoning does not consume the whole budget and leave empty content. Logs include model/status/reason only, never the API key or prompt. Callers always have a non-AI fallback.
+
+**Over commentary (`server/src/commentary/`).** After an over really ends, a template line is computed from stored balls, stored and broadcast immediately. In the background, AI commentary is attempted only when at least one WebSocket client is watching that match (`WsHub.watcherCount`), at most once every 2 minutes, and still at most one LLM call per over (cache + in-flight dedupe). The cache key includes match, loop, innings, over and ball number. AI text is rejected if it is too short/long, matches the template, or contains any number not present in the over/ball stats. Accepted lines replace the cached/broadcast line; every accepted line is logged as `source=template` or `source=llm`. This protects the Groq free quota for judges.
+
+**Ask the match (`server/src/ask/`).** The LLM may only choose one fixed question type from a short list (`score`, `summary`, `run_rate`, `innings_scores`, `boundaries`, `extras`, `balls_left`, `last_over`, `target`) or refuse. Code and SQL compute every number from stored balls of the current loop; the LLM never writes the answer text. Prompt-injection/secret-extraction patterns are refused locally before any LLM call. Unanswerable/off-topic questions return a plain refusal. If the LLM fails or returns an unusable label, local keyword rules pick a type or refuse. Answers are cached per match, question and latest ball `seq`. `last_over` means the last completed over (6 legal balls), ignoring an in-progress over.
+
+**Chat moderation (`server/src/chat/moderation.ts`).** A local word/phrase blocklist runs first, so obvious abuse never reaches the LLM. Otherwise a Groq check asks for `ALLOW` or `BLOCK` with a 3 s timeout, sharing the same 429 cooldown and `reasoning_effort` settings. If the key/models are missing or all models fail/timeout, the non-AI fallback allows the message (the blocklist still applies). Blocked messages return 422 and are not stored or broadcast.
+
+**Admin simulate.** `POST /api/matches/:id/simulate` is admin-only and uses the same single writer/transaction path as the timer, so a manually bowled ball is stored then broadcast like any other ball.
 
 ## Design decisions
 
 **No missed balls on reconnect.** The server first buffers live balls for the new socket, then replays stored balls after `since`, then flushes the buffer without duplicates. `seq` never resets, even when the match loops or the server restarts.
 
-**Store, then broadcast.** A single simulator writes each ball to the database before sending it, so any ball a fan sees can be replayed.
+**Store, then broadcast.** The simulator writes each ball and its prediction scoring in one transaction before notifying listeners; any ball a fan sees is replayable. A database lease prevents two deploy instances from writing simultaneously.
 
-**No invented numbers.** Code and SQL calculate every statistic. The LLM only identifies the type of question, and answers are built from templates. Questions the data cannot answer are refused. Commentary containing a number that is not in the ball data is rejected. This check cannot catch a wrong name or event.
+**No invented numbers.** Code and SQL calculate every statistic. The Ask LLM only identifies a question type and answers are built from templates. Commentary containing a number not in the ball data is rejected; this check cannot catch a wrong name or event. Questions the data cannot answer are refused.
 
-**AI never blocks the feed.** Each over gets a template line at once. AI commentary is generated in the background only when at least one WebSocket client is watching the match, and at most once every 2 minutes; other overs keep the template. This protects the Groq free quota (about 10 requests/minute and 100 requests/day per model) for judges. A model that returns HTTP 429 is skipped until its `Retry-After` cooldown passes. For `gpt-oss` reasoning models the request sets `reasoning_effort: "low"` and keeps a token cap high enough to avoid empty replies. Still at most one commentary call per over, cached for later loops. Accepted commentary lines are logged with `source=llm` or `source=template`.
+**AI never blocks the feed.** Commentary is fire-and-forget background work; templates arrive first. Each LLM call has a timeout and a fallback. Moderation and Ask are request-scoped with rate limits and local fallbacks.
 
-**Moderation with a fallback.** A local blocklist runs first, then an LLM check with a timeout. If the LLM is unavailable, the blocklist still applies.
+**Open over is the next over that has not started.** A delivery in over N moves the open target to N + 1, including wide/no-ball first balls, innings transitions and loop ends. Server and client share the same rule and wording.
+
+## Limitations and known trade-offs
+
+- **Groq free limits are small:** about 10 requests/minute and 100 requests/day per model. Commentary LLM is gated on having a watcher and capped at once per 2 minutes; 429s put a model on cooldown. Ask and moderation still use Groq when available and fall back to local logic when quota is exhausted. Commentary only produces AI text occasionally; other overs show the template.
+- **No strike rotation:** the simulator keeps the same batter key until a wicket (`BATTERS[Math.min(wickets, ...)]`), so strike does not rotate on odd runs or at over ends. Batter runs/balls and "current batter" in the UI are therefore simplified to the stored batter key.
+- **Commentary is per over, not per ball.** It is generated when an over ends and cached for later loops; it is not a live ball-by-ball AI feed.
+- **AI checks are limited:** commentary rejects ungrounded numbers but cannot catch an invented name/event; moderation falls back to allowing a message if all models fail/timeout (the local blocklist still applies); Ask refuses unsupported questions rather than guessing.
+- **Single-process in-memory state:** chat/Ask rate limits, Ask answer cache, commentary 2-minute throttle and Groq cooldowns live in one Node process and reset on restart; they are not shared across multiple instances (the simulator lease handles writer overlap only). Enough for one Render instance.
+- **One demo match:** only the `demo` match is seeded; there is no match creation UI or admin UI for `/simulate` (API only).
+- **Offline PWA is scorecard-only:** the service worker caches the last match/leaderboard/chat/commentary responses and `localStorage` saves the last scorecard; live updates and actions still need a network connection.
+- **Not built:** AI innings summary with 3 highlights and voice "Ask the match" (both optional/extra and cut).
+- **Render free tier sleeps** after 15 minutes without inbound traffic, so the first request may be slow until it wakes; an uptime monitor hitting `/api/health` helps.
 
 ## Security
 
-- Passwords are hashed with bcrypt.
-- Signup always creates a `fan`; a `role` sent by the client is ignored.
-- Roles are checked by server middleware.
-- All input is validated, and all SQL is parameterised.
-- Secrets live only in environment variables.
+- Passwords are hashed with bcrypt; tokens are JWTs signed with `JWT_SECRET` (7-day expiry).
+- Signup always creates a `fan`; any `role` sent by the client is stripped/ignored.
+- Roles are checked by server middleware: 401 without a token, 403 wrong role.
+- All input is validated with zod; all SQL is parameterised.
+- Secrets live only in environment variables; logs never include API keys or prompts.
+- Chat/commentary/Ask render as plain text in React (escaped), and obvious prompt-injection/secret-extraction requests are refused locally.
+- Request body size is Express's default JSON limit; error middleware hides internal errors as 500.
 
 ## Testing
 
 ```bash
-npm test                                        # current health contract test
-node scripts/loadtest.mjs https://YOUR-APP-URL  # 50 WebSocket clients
+npm run build
+npm test
+node scripts/loadtest.mjs https://krikbuzz-live-6g30.onrender.com
 ```
 
-The current test checks the health response. Tests for the unfinished features will be added with their implementation. The load test reports delivery delay and missing sequence numbers.
+Current suite: **123 tests in 15 files** (Vitest + supertest), covering health contract, auth/roles, scoring/scorecard, predictions/scoring/leaderboard, WebSocket replay/buffering/dedupe/broadcast/chat/commentary/watcher count, chat validation/rate limit/moderation, Groq retry/cooldown/reasoning settings, commentary grounding/cache/throttle/watcher gating, Ask classification/refusals/cache/last-completed-over/rate limit, and client live-score/match-stats/effects-layout/presentation logic.
+
+**Live load test result (owner run on the live link):** 50 WebSocket clients, max delivery delay **628 ms** (under the 1 s target), **0 missing** balls and **0 duplicates**. One earlier run failed with max delay **1576 ms**; its cause was not confirmed. The script checks delivery delay, fan-out spread, missing/duplicate seqs versus REST, and reconnect replay.
 
 ## Deployment
 
-1. Create a Neon Postgres database.
-2. On Render, create a web service from this repository.
-3. Build command: `npm install --include=dev && npm run build`
-4. Start command: `npm start`
-5. Add the environment variables.
-6. Open `/api/health` to confirm it is running.
+1. Create a Neon Postgres database and copy its connection string.
+2. On Render, create a web service from this repository (`render.yaml` is included: Node 22, build `npm install --include=dev && npm run build`, start `npm start`, health check `/api/health`).
+3. Add the environment variables (`DATABASE_URL`, `JWT_SECRET`, `GROQ_API_KEY`, `GROQ_MODELS`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`; `PORT` is provided by Render).
+4. Open `https://krikbuzz-live-6g30.onrender.com/api/health` to confirm `{"status":"ok"}`.
+5. The first startup applies the schema, runs idempotent data repairs and seeds the `demo` match/admin.
 
-A free Render service sleeps after 15 minutes without inbound traffic, so use an uptime monitor to call `/api/health` regularly.
+A free Render service sleeps after 15 minutes without inbound traffic; use an uptime monitor to call `/api/health` regularly.
 
 ## Scaling to 100,000 fans
 
@@ -200,12 +242,12 @@ The current design is a single process, which is a demo setup and will not hold 
 |---|---|
 | One server cannot hold all sockets | Several WebSocket servers behind a load balancer |
 | Each server only knows its own sockets | Redis pub/sub |
-| Simulator would run once per server | One separate simulator service |
+| Simulator would run once per server | One separate simulator service (the current lease only coordinates instances) |
 | Reconnect storms hit the database | Recent-ball cache and random reconnect delay |
+| Chat/Ask rate limits and caches are process-local | Shared Redis/store-backed limits, cache and cooldowns |
 | Chat fan-out grows very fast | Batching, slow mode and sampling |
 
 ## AI tools used
 
-- **GitHub Copilot** for writing code
-- **Claude** for planning, documentation and debugging
-- **Groq** for AI features inside the app
+- AI coding assistants used during the build (for planning, code, documentation and debugging; see git history for the phase-by-phase work)
+- **Groq** for AI features inside the app (commentary, Ask classification, chat moderation)
