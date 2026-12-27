@@ -164,3 +164,46 @@ For API checks: `POST /api/auth/signup`, then `POST /api/matches/demo/prediction
 - `npm test` passed: 47 tests in 7 files.
 - `npm audit --omit=dev`: 0 vulnerabilities.
 - Real-database smoke test with temporary match and temporary users (all cleaned up afterwards): initial `openOver=1`; after one ball score `0.1` and `nextOver` was innings 1 over 2; duplicate prediction returned 409; predicting the started over returned 409; next-over predictions stored; over 1 actual 7 runs scored predicted `0-5` as 3; over 2 actual 4 runs including a wide scored predicted `0-5` as 10 (exact) and `11+` as 0, leaderboard ranked 13 and 0; real `balls` response contained the wide in over 2. Temporary match/users removed and no servers left running.
+
+## Phase 5: Chat, rate limit, moderation
+
+Status: done locally; live deploy and live verification pending (owner).
+
+### Done
+- `POST /api/matches/:id/chat` (`server/src/chat/routes.ts`): requires Bearer auth (401 without token or bad token), zod validation `{ text }` trimmed 1..200 chars (400 with clear message for empty/whitespace/too long), 404 for unknown match.
+- Moderation before save/broadcast (`server/src/chat/moderation.ts`):
+  - Local word/phrase blocklist runs first (`isLocallyBlocked`), case-insensitive whole-word matching plus abuse phrases, without calling the LLM.
+  - Then Groq moderation check with timeout (3 s per model), models read from `GROQ_MODELS`, tries the next model on error/429/unusable reply. If `GROQ_API_KEY` or models are missing, or every model fails/times out, the non-AI fallback allows the message (the blocklist still applies).
+  - Blocked messages return 422, are never inserted into `chat_messages` and never broadcast.
+- Rate limit (`server/src/chat/rateLimit.ts`): in-memory sliding window per user, 5 messages per 10 s, 6th returns 429 with `Retry-After: 10` and message "Too many messages. You can send 5 messages every 10 seconds." Checked before moderation so spam cannot burn LLM quota, so every request that passes validation/match/rate-limit counts, including a later 422. Chosen simple single-process option (enough for one Render instance).
+- Accepted messages are stored in `chat_messages` first, then broadcast (`server/src/chat/events.ts` + `server/src/ws/hub.ts`) as `{ "type": "chat", "message": { id, matchId, userId, name, text, createdAt } }` on the existing match WebSocket group. Ball and leaderboard messages/replay are unchanged.
+- `GET /api/matches/:id/chat` (public) returns `{ messages: [...] }` with the latest 50 messages in ascending order (fixed limit chosen for simplicity), 404 for unknown match.
+- Schema: added `chat_messages_match_id_idx` on `(match_id, id)`; existing `chat_messages` table already fits.
+- Client: `ChatPanel` (mobile-first, Tailwind) added to `HomePage`; `useLiveMatch` now loads recent chat, listens for `type: "chat"` WS messages (deduped by id, max 100), and exposes loading/ready/error chat state.
+  - Logged-in fans see a 200-char input with counter; logged-out users see a login hint and read-only chat.
+  - Loading skeleton, empty state, load error with retry, network/send errors, and clear 400/401/422/429 messages.
+  - Messages render as React text children (plain text, escaped, no HTML injection); shows sender name, local time, wrapped text.
+- Tests: `server/test/chat.test.ts` (auth, validation, 404, moderation 422 with no store/broadcast, accepted store-then-broadcast order, admin allowed, 429 after 5 messages, per-user limit, public recent chat order, rate-limit window unit), `server/test/moderation.test.ts` (local blocklist, LLM BLOCK/ALLOW, model retry on 429, timeout fallback, no-key/no-model no-fetch), `server/test/ws.test.ts` (chat broadcast without changing ball messages). Total: 65 tests in 9 files.
+
+### Pending
+- Owner deploys Phase 5 to Render and checks on the live link: login hint without token, sending as a fan, 422 for blocked abuse, 429 after 5 quick messages, recent messages loading on refresh, real-time delivery in two browser tabs. Tick README boxes only after live verification.
+- Optional owner check on live: Groq moderation model names in `GROQ_MODELS`/`GROQ_API_KEY` (if unset the local blocklist still works).
+
+### How to test locally
+```bash
+npm install --include=dev
+npm run build
+npm test
+npm run dev
+# open http://localhost:5173
+# logged out: chat shows recent messages + "Log in or sign up above to join the fan chat."
+# log in, send a message, open a second tab/browser: message appears in realtime
+# send an abusive message (e.g. "you are an idiot"): 422 message, nothing added to chat list
+# send 5 messages quickly, 6th: 429 "Too many messages. You can send 5 messages every 10 seconds."
+```
+API check: `POST /api/matches/demo/chat` with `Authorization: Bearer <fan token>` and `{ "text": "Hello" }`; `GET /api/matches/demo/chat` is public and returns recent messages.
+
+### Verified locally
+- `npm run build` passed (client `tsc -b && vite build`, server `tsc -p tsconfig.json`).
+- `npm test` passed: 65 tests in 9 files.
+- No server was started for this phase, so no processes left running. Live-link and README checkbox verification remain with the owner.

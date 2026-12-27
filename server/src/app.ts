@@ -2,6 +2,7 @@ import express, { type NextFunction, type Request, type Response } from "express
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { authRouter } from "./auth/routes";
+import { chatRouter } from "./chat/routes";
 import { matchesRouter } from "./matches/routes";
 
 export const app = express();
@@ -14,6 +15,7 @@ app.get("/api/health", (_request, response) => {
 
 app.use("/api/auth", authRouter);
 app.use("/api/matches", matchesRouter);
+app.use("/api/matches", chatRouter);
 
 app.use("/api", (_request, response) => {
   response.status(404).json({ error: "Not found" });

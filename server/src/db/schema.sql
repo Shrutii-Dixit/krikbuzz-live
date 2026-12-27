@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 );
 
 CREATE INDEX IF NOT EXISTS chat_messages_match_created_idx ON chat_messages (match_id, created_at);
+CREATE INDEX IF NOT EXISTS chat_messages_match_id_idx ON chat_messages (match_id, id);
 
 CREATE TABLE IF NOT EXISTS commentary_cache (
   id BIGSERIAL PRIMARY KEY,

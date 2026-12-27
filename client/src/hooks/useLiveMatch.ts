@@ -1,30 +1,55 @@
 import { useCallback, useEffect, useState } from "react";
 import { applyBallToMatch } from "../lib/liveScore";
-import type { Ball, BallMessage, LeaderboardEntry, MatchState } from "../lib/types";
+import type {
+  Ball,
+  BallMessage,
+  ChatMessage,
+  LeaderboardEntry,
+  MatchState
+} from "../lib/types";
 
 export type ConnectionStatus = "loading" | "connecting" | "live" | "reconnecting" | "error";
+export type ChatStatus = "loading" | "ready" | "error";
 
 export interface LiveMatchState {
   match: MatchState | null;
   balls: Ball[];
   leaderboard: LeaderboardEntry[];
+  chatMessages: ChatMessage[];
+  chatStatus: ChatStatus;
+  chatError: string | null;
   status: ConnectionStatus;
   error: string | null;
   reload: () => void;
+  addChatMessage: (message: ChatMessage) => void;
 }
 
 const MAX_BALLS = 60;
+const MAX_CHAT_MESSAGES = 100;
 const MAX_BACKOFF_MS = 15_000;
+
+function appendChatMessage(previous: ChatMessage[], message: ChatMessage): ChatMessage[] {
+  if (previous.some((item) => item.id === message.id)) {
+    return previous;
+  }
+  return [...previous, message].slice(-MAX_CHAT_MESSAGES);
+}
 
 export function useLiveMatch(matchId: string): LiveMatchState {
   const [match, setMatch] = useState<MatchState | null>(null);
   const [balls, setBalls] = useState<Ball[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [chatStatus, setChatStatus] = useState<ChatStatus>("loading");
+  const [chatError, setChatError] = useState<string | null>(null);
   const [status, setStatus] = useState<ConnectionStatus>("loading");
   const [error, setError] = useState<string | null>(null);
   const [loadToken, setLoadToken] = useState(0);
 
   const reload = useCallback(() => setLoadToken((value) => value + 1), []);
+  const addChatMessage = useCallback((message: ChatMessage) => {
+    setChatMessages((previous) => appendChatMessage(previous, message));
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -37,6 +62,9 @@ export function useLiveMatch(matchId: string): LiveMatchState {
     setMatch(null);
     setBalls([]);
     setLeaderboard([]);
+    setChatMessages([]);
+    setChatError(null);
+    setChatStatus("loading");
     setError(null);
     setStatus("loading");
 
@@ -110,6 +138,21 @@ export function useLiveMatch(matchId: string): LiveMatchState {
           return;
         }
 
+        if (message.type === "chat" && typeof message.message === "object" && message.message !== null) {
+          const chat = message.message as Partial<ChatMessage>;
+          if (
+            typeof chat.id === "number" &&
+            typeof chat.matchId === "string" &&
+            typeof chat.userId === "number" &&
+            typeof chat.name === "string" &&
+            typeof chat.text === "string" &&
+            typeof chat.createdAt === "string"
+          ) {
+            setChatMessages((previous) => appendChatMessage(previous, chat as ChatMessage));
+          }
+          return;
+        }
+
         if (message.type !== "ball" || typeof message.seq !== "number") {
           return;
         }
@@ -167,7 +210,29 @@ export function useLiveMatch(matchId: string): LiveMatchState {
       }
     }
 
+    async function loadChat(): Promise<void> {
+      try {
+        const response = await fetch(`/api/matches/${encodeURIComponent(matchId)}/chat`);
+        if (!response.ok) {
+          throw new Error(response.status === 404 ? "Match not found" : "Could not load chat");
+        }
+        const data = (await response.json()) as { messages?: ChatMessage[] };
+        if (cancelled) {
+          return;
+        }
+        setChatMessages(Array.isArray(data.messages) ? data.messages.slice(-MAX_CHAT_MESSAGES) : []);
+        setChatStatus("ready");
+      } catch (caught) {
+        if (cancelled) {
+          return;
+        }
+        setChatError(caught instanceof Error ? caught.message : "Could not load chat");
+        setChatStatus("error");
+      }
+    }
+
     void load();
+    void loadChat();
 
     return () => {
       cancelled = true;
@@ -184,5 +249,16 @@ export function useLiveMatch(matchId: string): LiveMatchState {
     };
   }, [matchId, loadToken]);
 
-  return { match, balls, leaderboard, status, error, reload };
+  return {
+    match,
+    balls,
+    leaderboard,
+    chatMessages,
+    chatStatus,
+    chatError,
+    status,
+    error,
+    reload,
+    addChatMessage
+  };
 }

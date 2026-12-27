@@ -77,6 +77,20 @@ export interface AuthState {
   user: AuthUser;
 }
 
+export interface ChatMessage {
+  id: number;
+  matchId: string;
+  userId: number;
+  name: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface ChatMessageWs {
+  type: "chat";
+  message: ChatMessage;
+}
+
 export interface Prediction {
   id: number;
   userId: number;

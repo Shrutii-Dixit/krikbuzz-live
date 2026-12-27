@@ -36,6 +36,7 @@ vi.mock("../src/matches/simulator", () => ({
 }));
 
 import { attachWebSocket, type WsHub } from "../src/ws/hub";
+import { notifyChatMessage } from "../src/chat/events";
 import type { Ball } from "../src/matches/ball";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -198,6 +199,32 @@ describe("WebSocket hub", () => {
       leaderboard: [{ rank: 1, userId: 2, name: "Asha", score: 13, predictions: 2, scored: 2 }]
     });
     expect(queryMock.mock.calls[0][1]).toEqual(["demo"]);
+    ws.close();
+  });
+
+  it("broadcasts chat messages without changing ball messages", async () => {
+    const base = await startServer();
+    const ws = await connect(`${base}/ws?matchId=demo`);
+    const messages: Array<{ type: string; [key: string]: unknown }> = [];
+    ws.on("message", (data) => messages.push(JSON.parse(data.toString())));
+
+    await sleep(30);
+    const chat = {
+      id: 5,
+      matchId: "demo",
+      userId: 2,
+      name: "Asha",
+      text: "Go India!",
+      createdAt: "2026-12-27T10:00:00.000Z"
+    };
+    notifyChatMessage(chat);
+    await waitFor(() => messages.length === 1);
+
+    expect(messages[0]).toEqual({ type: "chat", message: chat });
+
+    emitBall(30);
+    await waitFor(() => messages.length === 2);
+    expect(messages[1]).toMatchObject({ type: "ball", seq: 30 });
     ws.close();
   });
 

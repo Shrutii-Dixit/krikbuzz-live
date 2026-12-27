@@ -1,5 +1,6 @@
 import { AuthPanel } from "../components/AuthPanel";
 import { BallFeed } from "../components/BallFeed";
+import { ChatPanel } from "../components/ChatPanel";
 import { ConnectionBadge } from "../components/ConnectionBadge";
 import { Leaderboard } from "../components/Leaderboard";
 import { PredictionsPanel } from "../components/PredictionsPanel";
@@ -48,7 +49,18 @@ function ErrorState({ message, onRetry }: { message: string; onRetry: () => void
 }
 
 export default function HomePage() {
-  const { match, balls, leaderboard, status, error, reload } = useLiveMatch("demo");
+  const {
+    match,
+    balls,
+    leaderboard,
+    chatMessages,
+    chatStatus,
+    chatError,
+    status,
+    error,
+    reload,
+    addChatMessage
+  } = useLiveMatch("demo");
   const { auth, login, signup, logout } = useAuth();
 
   const target: OpenTarget | null = match
@@ -89,6 +101,16 @@ export default function HomePage() {
               onUnauthorized={logout}
             />
             <Leaderboard entries={leaderboard} />
+            <ChatPanel
+              matchId="demo"
+              token={auth?.token ?? null}
+              messages={chatMessages}
+              status={chatStatus}
+              error={chatError}
+              onRetry={reload}
+              onMessage={addChatMessage}
+              onUnauthorized={logout}
+            />
             <BallFeed balls={balls} />
           </>
         )}
