@@ -88,11 +88,11 @@ export function AskPanel({ matchId, token, onUnauthorized }: AskPanelProps) {
   return (
     <section
       aria-label="Ask the match"
-      className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5"
+      className="rounded-2xl border border-stadium-700/80 bg-stadium-900/70 p-4"
     >
       <div className="flex items-baseline justify-between gap-3">
-        <h2 className="text-base font-semibold text-white">Ask the match</h2>
-        <p className="text-xs text-slate-500">Stored stats only</p>
+        <h2 className="text-base font-bold text-white">Ask the match</h2>
+        <p className="text-[11px] text-slate-400">Stored stats only</p>
       </div>
 
       <div className="mt-3 flex flex-wrap gap-1.5">
@@ -102,7 +102,7 @@ export function AskPanel({ matchId, token, onUnauthorized }: AskPanelProps) {
             type="button"
             disabled={!token || loading}
             onClick={() => void ask(suggestion)}
-            className="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] font-medium text-slate-300 transition hover:border-emerald-500/60 hover:text-emerald-200 disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+            className="rounded-full border border-stadium-600 bg-stadium-950 px-2.5 py-1.5 text-[11px] font-medium text-slate-200 transition hover:border-volt/70 hover:text-volt disabled:cursor-not-allowed disabled:opacity-50"
           >
             {suggestion}
           </button>
@@ -122,18 +122,18 @@ export function AskPanel({ matchId, token, onUnauthorized }: AskPanelProps) {
             onChange={(event) => setQuestion(event.target.value)}
             placeholder="Ask about the score, run rate…"
             autoComplete="off"
-            className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder:text-slate-600 focus:border-emerald-500 focus:outline-none"
+            className="min-w-0 flex-1 rounded-xl border border-stadium-600 bg-stadium-950 px-3 py-2.5 text-base text-white placeholder:text-slate-600 focus:border-volt"
           />
           <button
             type="submit"
             disabled={loading || question.trim().length === 0}
-            className="shrink-0 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-emerald-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300"
+            className="shrink-0 rounded-xl bg-volt px-4 py-2.5 text-sm font-black text-stadium-950 transition hover:bg-volt-soft disabled:cursor-not-allowed disabled:opacity-60"
           >
             {loading ? "Asking…" : "Ask"}
           </button>
         </form>
       ) : (
-        <p className="mt-3 rounded-xl border border-slate-800 bg-slate-950 px-3 py-2.5 text-xs text-slate-400">
+        <p className="mt-3 rounded-xl border border-stadium-800 bg-stadium-950 px-3 py-2.5 text-xs text-slate-400">
           Log in or sign up above to ask about the match.
         </p>
       )}
@@ -143,22 +143,19 @@ export function AskPanel({ matchId, token, onUnauthorized }: AskPanelProps) {
           <div
             role="status"
             aria-live="polite"
-            className="rounded-xl border border-slate-800 bg-slate-950 px-3 py-3"
+            className="rounded-xl border border-stadium-800 bg-stadium-950 px-3 py-3"
           >
             <p className="text-xs text-slate-400">Checking the stored match data…</p>
-            <div className="mt-2 h-3 w-3/4 animate-pulse rounded bg-slate-800" />
+            <div className="mt-2 h-3 w-3/4 animate-pulse rounded bg-stadium-800" />
           </div>
         ) : error ? (
-          <div
-            role="alert"
-            className="rounded-xl border border-red-900/70 bg-red-950/30 px-3 py-3"
-          >
-            <p className="text-xs font-medium text-red-200">{error}</p>
+          <div role="alert" className="rounded-xl border border-red-900/70 bg-red-950/30 px-3 py-3">
+            <p className="text-xs font-semibold text-red-200">{error}</p>
             {askedQuestion && token ? (
               <button
                 type="button"
                 onClick={() => void ask(askedQuestion)}
-                className="mt-2 rounded-lg border border-red-400/40 bg-red-500/10 px-3 py-1 text-xs font-semibold text-red-100 transition hover:bg-red-500/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-300"
+                className="mt-2 rounded-lg border border-red-400/40 bg-red-500/10 px-3 py-1 text-xs font-semibold text-red-100 transition hover:bg-red-500/20"
               >
                 Try again
               </button>
@@ -168,16 +165,14 @@ export function AskPanel({ matchId, token, onUnauthorized }: AskPanelProps) {
           <div
             role="status"
             aria-live="polite"
-            className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-3"
+            className="rounded-xl border border-volt/30 bg-volt/10 px-3 py-3"
           >
-            <p className="text-xs font-semibold uppercase tracking-wide text-emerald-300">Answer</p>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-volt">Answer</p>
             {/* Plain text only; React escapes the server text. */}
-            <p className="mt-1 whitespace-pre-wrap break-words text-sm text-emerald-50">
-              {answer}
-            </p>
+            <p className="mt-1 whitespace-pre-wrap break-words text-sm text-volt-soft">{answer}</p>
           </div>
         ) : (
-          <div className="rounded-xl border border-dashed border-slate-700 px-4 py-4 text-center">
+          <div className="rounded-xl border border-dashed border-stadium-700 px-4 py-4 text-center">
             <p className="text-xs text-slate-400">
               Pick a suggestion or type a question about this match.
             </p>

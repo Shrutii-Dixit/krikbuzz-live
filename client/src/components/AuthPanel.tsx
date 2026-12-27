@@ -6,9 +6,10 @@ interface AuthPanelProps {
   onLogin: (email: string, password: string) => Promise<void>;
   onSignup: (email: string, password: string, name: string) => Promise<void>;
   onLogout: () => void;
+  onClose?: () => void;
 }
 
-export function AuthPanel({ auth, onLogin, onSignup, onLogout }: AuthPanelProps) {
+export function AuthPanel({ auth, onLogin, onSignup, onLogout, onClose }: AuthPanelProps) {
   const [mode, setMode] = useState<"login" | "signup">("login");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -20,7 +21,7 @@ export function AuthPanel({ auth, onLogin, onSignup, onLogout }: AuthPanelProps)
     return (
       <section
         aria-label="Account"
-        className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/60 px-4 py-3"
+        className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-stadium-700/80 bg-stadium-900/80 px-4 py-3"
       >
         <div className="min-w-0">
           <p className="truncate text-sm font-semibold text-white">{auth.user.name}</p>
@@ -31,7 +32,7 @@ export function AuthPanel({ auth, onLogin, onSignup, onLogout }: AuthPanelProps)
         <button
           type="button"
           onClick={onLogout}
-          className="shrink-0 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+          className="shrink-0 rounded-lg border border-stadium-600 bg-stadium-800 px-3 py-2 text-xs font-semibold text-slate-100 transition hover:bg-stadium-700"
         >
           Log out
         </button>
@@ -61,42 +62,60 @@ export function AuthPanel({ auth, onLogin, onSignup, onLogout }: AuthPanelProps)
   return (
     <section
       aria-label="Sign in or sign up"
-      className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4"
+      className="rounded-2xl border border-volt/30 bg-stadium-900/90 p-4 shadow-xl shadow-black/30"
     >
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-white">Play along</h2>
-        <div className="flex rounded-lg border border-slate-700 bg-slate-950 p-0.5 text-xs">
-          <button
-            type="button"
-            onClick={() => {
-              setMode("login");
-              setError(null);
-            }}
-            className={`rounded-md px-2.5 py-1 font-semibold transition ${
-              mode === "login" ? "bg-emerald-500/20 text-emerald-200" : "text-slate-400"
-            }`}
-          >
-            Log in
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setMode("signup");
-              setError(null);
-            }}
-            className={`rounded-md px-2.5 py-1 font-semibold transition ${
-              mode === "signup" ? "bg-emerald-500/20 text-emerald-200" : "text-slate-400"
-            }`}
-          >
-            Sign up
-          </button>
+        <h2 className="text-sm font-bold text-white">Play along</h2>
+        <div className="flex items-center gap-2">
+          <div className="flex rounded-lg border border-stadium-700 bg-stadium-950 p-0.5 text-xs">
+            <button
+              type="button"
+              aria-pressed={mode === "login"}
+              onClick={() => {
+                setMode("login");
+                setError(null);
+              }}
+              className={`rounded-md px-2.5 py-1.5 font-semibold transition ${
+                mode === "login"
+                  ? "bg-volt text-stadium-950"
+                  : "text-slate-300 hover:text-white"
+              }`}
+            >
+              Log in
+            </button>
+            <button
+              type="button"
+              aria-pressed={mode === "signup"}
+              onClick={() => {
+                setMode("signup");
+                setError(null);
+              }}
+              className={`rounded-md px-2.5 py-1.5 font-semibold transition ${
+                mode === "signup"
+                  ? "bg-volt text-stadium-950"
+                  : "text-slate-300 hover:text-white"
+              }`}
+            >
+              Sign up
+            </button>
+          </div>
+          {onClose ? (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close login panel"
+              className="rounded-lg border border-stadium-700 bg-stadium-950 px-2 py-1.5 text-xs font-semibold text-slate-300 transition hover:text-white"
+            >
+              ✕
+            </button>
+          ) : null}
         </div>
       </div>
 
       <form onSubmit={(event) => void handleSubmit(event)} className="mt-3 space-y-3">
         {mode === "signup" ? (
           <div>
-            <label htmlFor="auth-name" className="mb-1 block text-xs text-slate-400">
+            <label htmlFor="auth-name" className="mb-1 block text-xs font-medium text-slate-300">
               Name
             </label>
             <input
@@ -107,14 +126,14 @@ export function AuthPanel({ auth, onLogin, onSignup, onLogout }: AuthPanelProps)
               value={name}
               onChange={(event) => setName(event.target.value)}
               autoComplete="name"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder:text-slate-600 focus:border-emerald-500 focus:outline-none"
+              className="w-full rounded-xl border border-stadium-600 bg-stadium-950 px-3 py-2.5 text-base text-white placeholder:text-slate-600 focus:border-volt"
               placeholder="Your display name"
             />
           </div>
         ) : null}
 
         <div>
-          <label htmlFor="auth-email" className="mb-1 block text-xs text-slate-400">
+          <label htmlFor="auth-email" className="mb-1 block text-xs font-medium text-slate-300">
             Email
           </label>
           <input
@@ -124,13 +143,13 @@ export function AuthPanel({ auth, onLogin, onSignup, onLogout }: AuthPanelProps)
             value={email}
             onChange={(event) => setEmail(event.target.value)}
             autoComplete="email"
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder:text-slate-600 focus:border-emerald-500 focus:outline-none"
+            className="w-full rounded-xl border border-stadium-600 bg-stadium-950 px-3 py-2.5 text-base text-white placeholder:text-slate-600 focus:border-volt"
             placeholder="you@example.com"
           />
         </div>
 
         <div>
-          <label htmlFor="auth-password" className="mb-1 block text-xs text-slate-400">
+          <label htmlFor="auth-password" className="mb-1 block text-xs font-medium text-slate-300">
             Password
           </label>
           <input
@@ -142,13 +161,13 @@ export function AuthPanel({ auth, onLogin, onSignup, onLogout }: AuthPanelProps)
             value={password}
             onChange={(event) => setPassword(event.target.value)}
             autoComplete={mode === "signup" ? "new-password" : "current-password"}
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder:text-slate-600 focus:border-emerald-500 focus:outline-none"
+            className="w-full rounded-xl border border-stadium-600 bg-stadium-950 px-3 py-2.5 text-base text-white placeholder:text-slate-600 focus:border-volt"
             placeholder={mode === "signup" ? "At least 6 characters" : "Your password"}
           />
         </div>
 
         {error ? (
-          <p role="alert" className="text-xs text-red-300">
+          <p role="alert" className="text-xs font-medium text-red-300">
             {error}
           </p>
         ) : null}
@@ -156,7 +175,7 @@ export function AuthPanel({ auth, onLogin, onSignup, onLogout }: AuthPanelProps)
         <button
           type="submit"
           disabled={pending}
-          className="w-full rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-emerald-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300"
+          className="w-full rounded-xl bg-volt px-4 py-2.5 text-sm font-black text-stadium-950 transition hover:bg-volt-soft disabled:cursor-not-allowed disabled:opacity-60"
         >
           {pending ? "Please wait…" : mode === "signup" ? "Create account" : "Log in"}
         </button>

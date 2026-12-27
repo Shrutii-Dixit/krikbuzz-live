@@ -13,16 +13,24 @@ export type ConnectionStatus = "loading" | "connecting" | "live" | "reconnecting
 export type FeedStatus = "loading" | "ready" | "error";
 export type ChatStatus = FeedStatus;
 
+export interface LiveBallEvent {
+  ball: Ball;
+  seq: number;
+}
+
 export interface LiveMatchState {
   match: MatchState | null;
   balls: Ball[];
   leaderboard: LeaderboardEntry[];
+  leaderboardStatus: FeedStatus;
+  leaderboardError: string | null;
   chatMessages: ChatMessage[];
   chatStatus: ChatStatus;
   chatError: string | null;
   commentary: CommentaryEntry[];
   commentaryStatus: FeedStatus;
   commentaryError: string | null;
+  liveBall: LiveBallEvent | null;
   status: ConnectionStatus;
   error: string | null;
   reload: () => void;
@@ -33,6 +41,7 @@ const MAX_BALLS = 60;
 const MAX_CHAT_MESSAGES = 100;
 const MAX_COMMENTARY_ENTRIES = 20;
 const MAX_BACKOFF_MS = 15_000;
+const SCORECARD_STORAGE_PREFIX = "krikbuzz-scorecard:";
 
 function appendChatMessage(previous: ChatMessage[], message: ChatMessage): ChatMessage[] {
   if (previous.some((item) => item.id === message.id)) {
@@ -58,16 +67,42 @@ function upsertCommentary(previous: CommentaryEntry[], entry: CommentaryEntry): 
   return [...previous, entry].slice(-MAX_COMMENTARY_ENTRIES);
 }
 
+function readCachedMatch(matchId: string): MatchState | null {
+  try {
+    const raw = window.localStorage.getItem(`${SCORECARD_STORAGE_PREFIX}${matchId}`);
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(raw) as Partial<MatchState>;
+    if (
+      parsed.id === matchId &&
+      typeof parsed.loop === "number" &&
+      typeof parsed.innings === "number" &&
+      parsed.score &&
+      typeof parsed.score.runs === "number" &&
+      typeof parsed.score.wickets === "number"
+    ) {
+      return parsed as MatchState;
+    }
+  } catch {
+    // Storage can be blocked or corrupt; fall through to the normal error state.
+  }
+  return null;
+}
+
 export function useLiveMatch(matchId: string): LiveMatchState {
   const [match, setMatch] = useState<MatchState | null>(null);
   const [balls, setBalls] = useState<Ball[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [leaderboardStatus, setLeaderboardStatus] = useState<FeedStatus>("loading");
+  const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatStatus, setChatStatus] = useState<ChatStatus>("loading");
   const [chatError, setChatError] = useState<string | null>(null);
   const [commentary, setCommentary] = useState<CommentaryEntry[]>([]);
   const [commentaryStatus, setCommentaryStatus] = useState<FeedStatus>("loading");
   const [commentaryError, setCommentaryError] = useState<string | null>(null);
+  const [liveBall, setLiveBall] = useState<LiveBallEvent | null>(null);
   const [status, setStatus] = useState<ConnectionStatus>("loading");
   const [error, setError] = useState<string | null>(null);
   const [loadToken, setLoadToken] = useState(0);
@@ -76,6 +111,22 @@ export function useLiveMatch(matchId: string): LiveMatchState {
   const addChatMessage = useCallback((message: ChatMessage) => {
     setChatMessages((previous) => appendChatMessage(previous, message));
   }, []);
+
+  // Keep the last scorecard in localStorage too, so an offline reload shows it
+  // even before the service worker has cached the API response.
+  useEffect(() => {
+    if (!match) {
+      return;
+    }
+    try {
+      window.localStorage.setItem(
+        `${SCORECARD_STORAGE_PREFIX}${matchId}`,
+        JSON.stringify(match)
+      );
+    } catch {
+      // Storage may be unavailable; the service worker cache is still used when possible.
+    }
+  }, [match, matchId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -88,12 +139,15 @@ export function useLiveMatch(matchId: string): LiveMatchState {
     setMatch(null);
     setBalls([]);
     setLeaderboard([]);
+    setLeaderboardError(null);
+    setLeaderboardStatus("loading");
     setChatMessages([]);
     setChatError(null);
     setChatStatus("loading");
     setCommentary([]);
     setCommentaryError(null);
     setCommentaryStatus("loading");
+    setLiveBall(null);
     setError(null);
     setStatus("loading");
 
@@ -164,6 +218,8 @@ export function useLiveMatch(matchId: string): LiveMatchState {
 
         if (message.type === "leaderboard" && Array.isArray(message.leaderboard)) {
           setLeaderboard(message.leaderboard as LeaderboardEntry[]);
+          setLeaderboardStatus("ready");
+          setLeaderboardError(null);
           return;
         }
 
@@ -216,6 +272,11 @@ export function useLiveMatch(matchId: string): LiveMatchState {
         lastSeq = ball.seq;
         setBalls((previous) => [ball, ...previous].slice(0, MAX_BALLS));
         setMatch((previous) => (previous ? applyBallToMatch(previous, ball) : previous));
+
+        // Replayed balls update the scorecard but never trigger celebrations.
+        if (message.replayed !== true) {
+          setLiveBall({ ball, seq: ball.seq });
+        }
       };
 
       ws.onclose = () => {
@@ -227,32 +288,70 @@ export function useLiveMatch(matchId: string): LiveMatchState {
       };
     };
 
+    async function loadLeaderboard(): Promise<void> {
+      try {
+        const response = await fetch(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`);
+        if (!response.ok) {
+          throw new Error("Could not load leaderboard");
+        }
+        const entries = (await response.json()) as LeaderboardEntry[];
+        if (cancelled) {
+          return;
+        }
+        setLeaderboard(Array.isArray(entries) ? entries : []);
+        setLeaderboardStatus("ready");
+        setLeaderboardError(null);
+      } catch (caught) {
+        if (cancelled) {
+          return;
+        }
+        setLeaderboardError(
+          caught instanceof Error ? caught.message : "Could not load leaderboard"
+        );
+        setLeaderboardStatus("error");
+      }
+    }
+
     async function load(): Promise<void> {
       try {
-        const [matchResponse, leaderboardResponse] = await Promise.all([
-          fetch(`/api/matches/${encodeURIComponent(matchId)}`),
-          fetch(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`)
-        ]);
+        const matchResponse = await fetch(`/api/matches/${encodeURIComponent(matchId)}`);
         if (!matchResponse.ok) {
           throw new Error(matchResponse.status === 404 ? "Match not found" : "Could not load match");
         }
         const data = (await matchResponse.json()) as MatchState;
-        let entries: LeaderboardEntry[] = [];
-        if (leaderboardResponse.ok) {
-          entries = (await leaderboardResponse.json()) as LeaderboardEntry[];
-        }
         if (cancelled) {
           return;
         }
 
         const recent = [...(data.recentBalls ?? [])].sort((a, b) => a.seq - b.seq);
-        lastSeq = data.latestSeq ?? (recent.length > 0 ? recent[recent.length - 1].seq : 0);
-        setMatch(data);
+        const normalized: MatchState = {
+          ...data,
+          // Fallback for an older API response without the full loop balls.
+          loopBalls:
+            data.loopBalls ??
+            recent.filter((ball) => ball.loop === data.loop && ball.innings === data.innings)
+        };
+        lastSeq = normalized.latestSeq ?? (recent.length > 0 ? recent[recent.length - 1].seq : 0);
+        setMatch(normalized);
         setBalls([...recent].reverse().slice(0, MAX_BALLS));
-        setLeaderboard(entries);
+        void loadLeaderboard();
         connect();
       } catch (caught) {
         if (cancelled) {
+          return;
+        }
+        const cached = readCachedMatch(matchId);
+        if (cached) {
+          // Offline reload: show the last saved scorecard and keep trying to reconnect.
+          const cachedBalls = cached.loopBalls ?? cached.recentBalls ?? [];
+          lastSeq =
+            cached.latestSeq ?? (cachedBalls.length > 0 ? cachedBalls[cachedBalls.length - 1].seq : 0);
+          setMatch(cached);
+          setBalls([...cachedBalls].reverse().slice(0, MAX_BALLS));
+          setLeaderboardStatus("error");
+          setLeaderboardError("You are offline");
+          setStatus("reconnecting");
+          connect();
           return;
         }
         setError(caught instanceof Error ? caught.message : "Could not load match");
@@ -333,12 +432,15 @@ export function useLiveMatch(matchId: string): LiveMatchState {
     match,
     balls,
     leaderboard,
+    leaderboardStatus,
+    leaderboardError,
     chatMessages,
     chatStatus,
     chatError,
     commentary,
     commentaryStatus,
     commentaryError,
+    liveBall,
     status,
     error,
     reload,

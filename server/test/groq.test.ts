@@ -65,6 +65,40 @@ describe("callGroq", () => {
     expect(result).toBeNull();
   });
 
+  it("logs empty content details safely and asks for enough tokens for reasoning models", async () => {
+    let sentMaxTokens = 0;
+    const fetchImpl: FetchLike = (async (_url: unknown, init?: { body?: string }) => {
+      const body = JSON.parse(String(init?.body)) as { max_tokens: number };
+      sentMaxTokens = body.max_tokens;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{ message: { content: "" }, finish_reason: "length" }],
+          usage: { completion_tokens_details: { reasoning_tokens: 98 } }
+        })
+      } as Response;
+    }) as FetchLike;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    try {
+      const result = await callGroq(messages, {
+        apiKey: "secret-test-key",
+        models: ["model-a"],
+        fetchImpl
+      });
+      expect(result).toBeNull();
+      expect(sentMaxTokens).toBeGreaterThanOrEqual(500);
+      const logs = warn.mock.calls.flat().join("\n");
+      expect(logs).toContain("returned empty content");
+      expect(logs).toContain("finish_reason=length");
+      expect(logs).toContain("reasoning_tokens=98");
+      expect(logs).not.toContain("secret-test-key");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("times out and falls back without hanging", async () => {
     const fetchImpl: FetchLike = ((_url: unknown, init?: { signal?: AbortSignal }) =>
       new Promise((_resolve, reject) => {

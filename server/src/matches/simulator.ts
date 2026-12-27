@@ -226,10 +226,14 @@ async function bowlOnce(matchId: string): Promise<Ball | null> {
       ]
     );
 
-    const settledLegal = legal + (outcome.extra === null ? 1 : 0);
+    const isLegalDelivery = outcome.extra === null;
+    const settledLegal = legal + (isLegalDelivery ? 1 : 0);
     const settledWickets = wickets + (outcome.wicket ? 1 : 0);
     const inningsEnded = settledLegal >= MAX_LEGAL_BALLS || settledWickets >= MAX_WICKETS;
-    const overEnded = inningsEnded || (settledLegal > 0 && settledLegal % 6 === 0);
+    // A wide/no-ball at the start of an over leaves the legal-ball count on a
+    // multiple of 6, so only a legal sixth ball (or the innings ending) ends the over.
+    const overEnded =
+      inningsEnded || (isLegalDelivery && settledLegal > 0 && settledLegal % 6 === 0);
 
     if (overEnded) {
       // Score predictions in the same transaction as the ball that ended the over.

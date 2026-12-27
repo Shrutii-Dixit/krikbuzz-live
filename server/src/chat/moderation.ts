@@ -98,7 +98,8 @@ export async function checkWithLlm(
         body: JSON.stringify({
           model,
           temperature: 0,
-          max_tokens: 5,
+          // Reasoning models spend hidden tokens before writing ALLOW/BLOCK.
+          max_tokens: 300,
           messages: [
             {
               role: "system",

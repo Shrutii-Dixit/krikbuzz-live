@@ -39,9 +39,13 @@ async function chooseQuestionType(question: string): Promise<QuestionType | null
         },
         { role: "user", content: `Question: """${question}"""` }
       ],
-      { ...defaultGroqConfig(), maxTokens: 10, temperature: 0 }
+      // Reasoning models need room for hidden reasoning before the label.
+      { ...defaultGroqConfig(), maxTokens: 500, temperature: 0 }
     );
-  } catch {
+  } catch (error) {
+    console.warn(
+      `Ask classifier AI failed: ${error instanceof Error ? error.message : String(error)}`
+    );
     raw = null;
   }
 

@@ -1,3 +1,4 @@
+import { plural } from "../lib/plural";
 import { computeScore } from "../matches/score";
 
 export interface OverStatsBall {
@@ -58,10 +59,6 @@ export function computeOverStats(
   };
 }
 
-function plural(count: number, word: string): string {
-  return `${count} ${word}${count === 1 ? "" : "s"}`;
-}
-
 export function buildTemplateCommentary(stats: OverStats): string {
   const inningsLabel = stats.innings === 1 ? "1st innings" : "2nd innings";
   return (
@@ -98,8 +95,8 @@ function allowedNumberTokens(stats: OverStats): Set<string> {
   return tokens;
 }
 
-// Rejects AI lines containing any number that is not in the stored ball stats.
-export function hasOnlyGroundedNumbers(text: string, stats: OverStats): boolean {
+// Numbers in an AI line that do not appear in the stored ball stats.
+export function ungroundedNumbers(text: string, stats: OverStats): string[] {
   const allowed = allowedNumberTokens(stats);
   const allowedNumeric = new Set(
     Array.from(allowed)
@@ -107,15 +104,16 @@ export function hasOnlyGroundedNumbers(text: string, stats: OverStats): boolean 
       .filter((value) => !Number.isNaN(value))
   );
   const tokens = text.match(/\d+(?:\.\d+)?/g) ?? [];
-  for (const token of tokens) {
+  return tokens.filter((token) => {
     if (allowed.has(token)) {
-      continue;
+      return false;
     }
     const numeric = Number(token);
-    if (!Number.isNaN(numeric) && allowedNumeric.has(numeric)) {
-      continue;
-    }
-    return false;
-  }
-  return true;
+    return Number.isNaN(numeric) || !allowedNumeric.has(numeric);
+  });
+}
+
+// Rejects AI lines containing any number that is not in the stored ball stats.
+export function hasOnlyGroundedNumbers(text: string, stats: OverStats): boolean {
+  return ungroundedNumbers(text, stats).length === 0;
 }

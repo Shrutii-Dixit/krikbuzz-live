@@ -53,8 +53,9 @@ function parseQuery(request: IncomingMessage): { matchId: string; since?: number
   return { matchId: parsed.data.matchId, since };
 }
 
-function ballMessage(ball: Ball): string {
-  return JSON.stringify({ type: "ball", ...ball });
+function ballMessage(ball: Ball, replayed = false): string {
+  // The UI celebrates only live balls, so replayed balls carry an explicit hint.
+  return JSON.stringify(replayed ? { type: "ball", ...ball, replayed: true } : { type: "ball", ...ball });
 }
 
 export interface WsHub {
@@ -259,7 +260,7 @@ export function attachWebSocket(server: Server): WsHub {
           if (ball.seq <= client.lastSeq) {
             continue;
           }
-          sendBall(client, ball);
+          sendBall(client, ball, ballMessage(ball, true));
         }
 
         // Live balls that arrived during replay were buffered; send only new seqs.

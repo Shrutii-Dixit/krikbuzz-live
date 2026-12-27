@@ -3,7 +3,7 @@ import type { ConnectionStatus } from "../hooks/useLiveMatch";
 const STYLES: Record<ConnectionStatus, { label: string; className: string; dot: string }> = {
   loading: {
     label: "Loading",
-    className: "border-slate-700 bg-slate-800/80 text-slate-300",
+    className: "border-stadium-700 bg-stadium-800/80 text-slate-300",
     dot: "bg-slate-400"
   },
   connecting: {
@@ -13,8 +13,8 @@ const STYLES: Record<ConnectionStatus, { label: string; className: string; dot: 
   },
   live: {
     label: "Live",
-    className: "border-emerald-500/40 bg-emerald-500/10 text-emerald-300",
-    dot: "bg-emerald-400"
+    className: "border-volt/50 bg-volt/10 text-volt",
+    dot: "bg-volt animate-pulse"
   },
   reconnecting: {
     label: "Reconnecting",
@@ -34,9 +34,9 @@ export function ConnectionBadge({ status }: { status: ConnectionStatus }) {
     <span
       role="status"
       aria-live="polite"
-      className={`inline-flex shrink-0 items-center gap-2 rounded-full border px-2.5 py-1 text-xs font-semibold ${style.className}`}
+      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-1 text-[10px] font-bold uppercase tracking-wide ${style.className}`}
     >
-      <span aria-hidden="true" className={`h-2 w-2 rounded-full ${style.dot}`} />
+      <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${style.dot}`} />
       {style.label}
     </span>
   );

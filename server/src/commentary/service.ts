@@ -11,7 +11,7 @@ import { notifyCommentary } from "./events";
 import {
   buildTemplateCommentary,
   computeOverStats,
-  hasOnlyGroundedNumbers,
+  ungroundedNumbers,
   type OverStats
 } from "./stats";
 
@@ -62,11 +62,12 @@ async function callGroqForCommentary(stats: OverStats): Promise<string | null> {
       {
         role: "system",
         content:
-          "You are a concise cricket commentator for Krikbuzz Live. Write one or two short plain-text sentences about the completed over. Use ONLY the numbers in the provided JSON stats. Never invent a number, player, record or event. Reply with plain text only."
+          "You are a concise cricket commentator for Krikbuzz Live. Write one or two short plain-text sentences about the completed over. Use ONLY numbers that appear verbatim in the provided JSON stats; do not mention balls per over or any other number. Never invent a number, player, record or event. Reply with plain text only."
       },
       { role: "user", content: `Stats: ${JSON.stringify(prompt)}` }
     ],
-    { ...defaultGroqConfig(), maxTokens: 100, temperature: 0.3 }
+    // Reasoning models need extra tokens for hidden reasoning before the reply.
+    { ...defaultGroqConfig(), maxTokens: 500, temperature: 0.3 }
   );
 }
 
@@ -78,13 +79,13 @@ export function generateOverCommentary(
   info: OverEndInfo,
   options: { callLlm?: LlmCall } = {}
 ): Promise<CommentaryEntry | null> {
-  const key = `${info.matchId}:${info.loop}:${info.innings}:${info.over}`;
+  const key = `${info.matchId}:loop${info.loop}:innings${info.innings}:over${info.over}`;
   const existing = inFlight.get(key);
   if (existing) {
     return existing;
   }
 
-  const task = run(info, options).finally(() => {
+  const task = run(info, options, key).finally(() => {
     inFlight.delete(key);
   });
   inFlight.set(key, task);
@@ -93,7 +94,8 @@ export function generateOverCommentary(
 
 async function run(
   info: OverEndInfo,
-  options: { callLlm?: LlmCall }
+  options: { callLlm?: LlmCall },
+  key: string
 ): Promise<CommentaryEntry | null> {
   const cached = await findCached(info);
   if (cached) {
@@ -127,21 +129,43 @@ async function run(
   let raw: string | null = null;
   try {
     raw = await callLlm(stats);
-  } catch {
+  } catch (error) {
+    console.warn(
+      `Commentary AI failed for ${key}: ${error instanceof Error ? error.message : String(error)}`
+    );
     raw = null;
   }
 
-  const cleaned = raw ? raw.replace(/\s+/g, " ").trim() : "";
-  if (
-    cleaned.length >= 5 &&
-    cleaned.length <= 400 &&
-    cleaned !== template &&
-    hasOnlyGroundedNumbers(cleaned, stats)
-  ) {
-    const updated = await upsertCache(info, cleaned);
-    notifyCommentary(updated);
-    return updated;
+  if (raw === null) {
+    console.warn(`Commentary AI unavailable for ${key}; keeping template`);
+    return entry;
   }
 
-  return entry;
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  if (cleaned.length < 5) {
+    console.warn(
+      `Commentary AI rejected for ${key}: reply too short (${cleaned.length} chars)`
+    );
+    return entry;
+  }
+  if (cleaned.length > 400) {
+    console.warn(`Commentary AI rejected for ${key}: reply too long (${cleaned.length} chars)`);
+    return entry;
+  }
+  if (cleaned === template) {
+    console.warn(`Commentary AI rejected for ${key}: reply matches template`);
+    return entry;
+  }
+  const badNumbers = ungroundedNumbers(cleaned, stats);
+  if (badNumbers.length > 0) {
+    console.warn(
+      `Commentary AI rejected for ${key}: numbers not in ball data (${badNumbers.join(", ")})`
+    );
+    return entry;
+  }
+
+  const updated = await upsertCache(info, cleaned);
+  notifyCommentary(updated);
+  console.log(`Commentary AI accepted for ${key}`);
+  return updated;
 }

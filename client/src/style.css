@@ -9,7 +9,88 @@
   text-rendering: optimizeLegibility;
 }
 
+html {
+  background: #04080a;
+}
+
 body {
   margin: 0;
   min-width: 320px;
+  background: #04080a;
+}
+
+/* Dark stadium with one bright floodlight accent. */
+.stadium-bg {
+  background:
+    radial-gradient(circle at 50% -12%, rgba(217, 255, 74, 0.16), transparent 44%),
+    radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.04), transparent 55%),
+    linear-gradient(180deg, #071217 0%, #04080a 58%, #030607 100%);
+}
+
+/* Always show a clear keyboard focus ring for every control. */
+:where(a, button, input, textarea, select, summary, [tabindex]):focus-visible {
+  outline: 2px solid #d9ff4a !important;
+  outline-offset: 2px;
+}
+
+.score-flash {
+  animation: scoreFlash 650ms ease-out;
+}
+
+@keyframes scoreFlash {
+  0% {
+    box-shadow: 0 0 0 0 rgba(217, 255, 74, 0.7);
+    background-color: rgba(217, 255, 74, 0.2);
+  }
+  100% {
+    box-shadow: 0 0 0 18px rgba(217, 255, 74, 0);
+    background-color: transparent;
+  }
+}
+
+.effect-pop {
+  animation: effectPop 220ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+
+@keyframes effectPop {
+  from {
+    opacity: 0;
+    transform: scale(0.72);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.effect-rise {
+  animation: effectRise 240ms ease-out;
+}
+
+@keyframes effectRise {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .score-flash,
+  .effect-pop,
+  .effect-rise {
+    animation: none !important;
+  }
 }

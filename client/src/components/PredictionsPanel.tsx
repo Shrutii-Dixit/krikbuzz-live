@@ -1,4 +1,8 @@
 import { useEffect, useState } from "react";
+import {
+  describeOpenTarget,
+  targetKey as buildTargetKey
+} from "../lib/presentation";
 import type { Bucket, OpenTarget } from "../lib/types";
 
 interface PredictionsPanelProps {
@@ -15,14 +19,6 @@ const BUCKET_OPTIONS: Array<{ value: Bucket; label: string }> = [
   { value: "11+", label: "11+ runs" }
 ];
 
-function targetLabel(target: OpenTarget, currentLoop: number): string {
-  const innings = target.innings === 1 ? "1st innings" : "2nd innings";
-  if (target.loop > currentLoop) {
-    return `Next loop · ${innings} · Over ${target.over}`;
-  }
-  return `${innings} · Over ${target.over}`;
-}
-
 export function PredictionsPanel({
   matchId,
   target,
@@ -35,19 +31,22 @@ export function PredictionsPanel({
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const targetKey = target ? `${target.loop}:${target.innings}:${target.over}` : null;
+  const currentKey = buildTargetKey(target);
 
   useEffect(() => {
     setMessage(null);
     setError(null);
     setSubmitting(null);
-  }, [targetKey]);
+  }, [currentKey]);
 
-  const locked = !target || !token || lockedKey === targetKey;
-  const label = target ? targetLabel(target, currentLoop) : "Waiting for next over…";
+  // "Locked" means the over started or this fan already predicted it. A missing
+  // login is a separate hint, so the panel agrees with the header at loop end.
+  const overLocked = !target || lockedKey === currentKey;
+  const label = target ? describeOpenTarget(target, currentLoop) : "Waiting for next over…";
+  const statusLabel = !target ? "Waiting" : overLocked ? "Locked" : "Open";
 
   const predict = async (bucket: Bucket): Promise<void> => {
-    if (!target || !token || locked) {
+    if (!target || !token || overLocked || submitting !== null) {
       return;
     }
     setSubmitting(bucket);
@@ -68,7 +67,7 @@ export function PredictionsPanel({
       });
       const data = (await response.json().catch(() => ({}))) as { error?: string };
       if (response.ok) {
-        setLockedKey(targetKey);
+        setLockedKey(currentKey);
         setMessage(`Saved: ${bucket} runs. It will score when the over ends.`);
         return;
       }
@@ -79,7 +78,7 @@ export function PredictionsPanel({
       }
       if (response.status === 409) {
         // 409 means duplicate or the over already started; lock this target until it moves.
-        setLockedKey(targetKey);
+        setLockedKey(currentKey);
         setError(data.error ?? "This over is locked or already predicted.");
         return;
       }
@@ -94,21 +93,21 @@ export function PredictionsPanel({
   return (
     <section
       aria-label="Over prediction"
-      className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 sm:p-5"
+      className="rounded-2xl border border-stadium-700/80 bg-stadium-900/70 p-4"
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="text-base font-semibold text-white">Predict next over</h2>
-          <p className="mt-1 text-xs text-slate-400">{label}</p>
+          <h2 className="text-base font-bold text-white">Predict next over</h2>
+          <p className="mt-1 text-xs text-slate-300">Next over: {label}</p>
         </div>
         <span
-          className={`shrink-0 rounded-full border px-2.5 py-1 text-xs font-semibold ${
-            locked
-              ? "border-slate-700 bg-slate-800 text-slate-400"
-              : "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+          className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-bold ${
+            statusLabel === "Open"
+              ? "border-volt/50 bg-volt/10 text-volt"
+              : "border-stadium-700 bg-stadium-800 text-slate-400"
           }`}
         >
-          {locked ? "Locked" : "Open"}
+          {statusLabel}
         </span>
       </div>
 
@@ -117,9 +116,9 @@ export function PredictionsPanel({
           <button
             key={option.value}
             type="button"
-            disabled={locked || submitting !== null}
+            disabled={!target || !token || overLocked || submitting !== null}
             onClick={() => void predict(option.value)}
-            className="rounded-xl border border-slate-700 bg-slate-950 px-2 py-3 text-xs font-semibold text-slate-100 transition hover:border-emerald-500/60 hover:bg-emerald-500/10 disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-slate-900 disabled:text-slate-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 sm:text-sm"
+            className="rounded-xl border border-stadium-600 bg-stadium-950 px-2 py-3 text-xs font-semibold text-slate-100 transition hover:border-volt/70 hover:bg-volt/10 disabled:cursor-not-allowed disabled:border-stadium-800 disabled:bg-stadium-900 disabled:text-slate-500 sm:text-sm"
           >
             {submitting === option.value ? "Saving…" : option.label}
           </button>
@@ -127,15 +126,17 @@ export function PredictionsPanel({
       </div>
 
       {!token ? (
-        <p className="mt-3 text-xs text-slate-500">Log in or sign up to predict the next over.</p>
+        <p className="mt-3 rounded-xl border border-stadium-800 bg-stadium-950 px-3 py-2 text-xs text-slate-400">
+          Log in or sign up above to predict the next over and join the leaderboard.
+        </p>
       ) : null}
       {message ? (
-        <p role="status" className="mt-3 text-xs font-medium text-emerald-300">
+        <p role="status" className="mt-3 text-xs font-semibold text-volt">
           {message}
         </p>
       ) : null}
       {error ? (
-        <p role="alert" className="mt-3 text-xs font-medium text-red-300">
+        <p role="alert" className="mt-3 text-xs font-semibold text-red-300">
           {error}
         </p>
       ) : null}

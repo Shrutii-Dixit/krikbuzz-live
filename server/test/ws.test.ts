@@ -144,7 +144,7 @@ describe("WebSocket hub", () => {
     queryMock.mockReturnValueOnce(replayPromise);
 
     const ws = await connect(`${base}/ws?matchId=demo&since=5`);
-    const messages: Array<{ type: string; seq: number }> = [];
+    const messages: Array<{ type: string; seq: number; replayed?: boolean }> = [];
     ws.on("message", (data) => messages.push(JSON.parse(data.toString())));
 
     await waitFor(() => queryMock.mock.calls.length === 1);
@@ -162,6 +162,14 @@ describe("WebSocket hub", () => {
 
     expect(messages.map((message) => message.type)).toEqual(["ball", "ball", "ball", "ball", "ball"]);
     expect(messages.map((message) => message.seq)).toEqual([6, 7, 8, 9, 10]);
+    // DB replay rows are flagged so the UI does not celebrate old balls.
+    expect(messages.map((message) => message.replayed === true)).toEqual([
+      true,
+      true,
+      true,
+      false,
+      false
+    ]);
     ws.close();
   });
 

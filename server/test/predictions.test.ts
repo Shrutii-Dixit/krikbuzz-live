@@ -24,7 +24,12 @@ import {
   pointsForBucket,
   type Bucket
 } from "../src/matches/predictions";
-import { bowlBall, onLeaderboard } from "../src/matches/simulator";
+import {
+  bowlBall,
+  onLeaderboard,
+  onOverEnd,
+  type OverEndInfo
+} from "../src/matches/simulator";
 
 const fanToken = signToken({
   id: 2,
@@ -359,6 +364,11 @@ describe("GET /api/matches/:id", () => {
     expect(response.body.score.openOver).toBe(14);
     expect(response.body.nextOver).toEqual({ loop: 1, innings: 1, over: 14 });
     expect(response.body.openInnings).toBe(1);
+    // The full current-loop history lets the UI rebuild batter runs after refresh.
+    expect(response.body.loopBalls).toHaveLength(balls.length);
+    expect(response.body.loopBalls.map((item: { seq: number }) => item.seq)).toEqual(
+      balls.map((item) => item.seq)
+    );
   });
 });
 
@@ -676,6 +686,62 @@ describe("over-end prediction scoring", () => {
       }
     }
   );
+
+  it("does not end a new over on a no-ball at the start of over 16", async () => {
+    const state = makeSimState();
+    // 15 complete overs = 90 legal balls, plus 6 earlier extras = 96 deliveries.
+    // Delivery index 96 is a simulated no-ball, the first ball of over 16.
+    for (let over = 1; over <= 15; over += 1) {
+      for (let ball = 1; ball <= 6; ball += 1) {
+        seedBall(state, { over_number: over, ball_number: ball, runs: 0 });
+      }
+    }
+    for (let extra = 1; extra <= 6; extra += 1) {
+      seedBall(state, { over_number: 15, ball_number: 6, runs: 1, extra: "wide" });
+    }
+    seedPrediction(state, { id: 1, over_number: 16, bucket: "6-10", score: null });
+    seedPrediction(state, { id: 2, over_number: 16, bucket: "0-5", score: null });
+    seedPrediction(state, { id: 3, over_number: 16, bucket: "11+", score: null });
+    setupSim(state);
+
+    const overEnds: OverEndInfo[] = [];
+    const leaderboardNotified: string[] = [];
+    const unsubscribeOverEnd = onOverEnd((ended) => overEnds.push(ended));
+    const unsubscribeLeaderboard = onLeaderboard((matchId) => leaderboardNotified.push(matchId));
+
+    try {
+      const noBall = await bowlBall("m1");
+      expect(noBall).toMatchObject({
+        loop: 1,
+        innings: 1,
+        over: 16,
+        ball: 1,
+        runs: 2,
+        extra: "no_ball"
+      });
+      // The old bug scored predictions and generated commentary here.
+      expect(overEnds).toHaveLength(0);
+      expect(leaderboardNotified).toEqual([]);
+      expect(state.scoringUpdates).toHaveLength(0);
+      expect(state.predictions.map((prediction) => prediction.score)).toEqual([null, null, null]);
+
+      // The next six deliveries are legal, so over 16 ends on the sixth one.
+      for (let delivery = 0; delivery < 6; delivery += 1) {
+        await bowlBall("m1");
+      }
+
+      expect(overEnds).toEqual([
+        { matchId: "m1", loop: 1, innings: 1, over: 16, ball: 6 }
+      ]);
+      expect(leaderboardNotified).toEqual(["m1"]);
+      // Over 16 runs: 2 (no-ball) + 0 + 2 + 0 + 2 + 2 + 0 = 8 -> "6-10".
+      expect(state.scoringUpdates).toHaveLength(1);
+      expect(state.predictions.map((prediction) => prediction.score)).toEqual([10, 3, 3]);
+    } finally {
+      unsubscribeOverEnd();
+      unsubscribeLeaderboard();
+    }
+  });
 
   it("scores the current over and zeroes never-bowled overs when innings 1 ends all out", async () => {
     const state = makeSimState();

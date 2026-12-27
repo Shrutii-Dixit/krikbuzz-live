@@ -45,6 +45,13 @@ export function applyBallToMatch(previous: MatchState, ball: Ball): MatchState {
   const target = targetAfterBall(ball, scoreBeforeTarget);
   const score: Score = { ...scoreBeforeTarget, openOver: target.over };
 
+  // Keep the current loop's stored balls for batter runs and "This over" after live updates.
+  const sameLoop = previous.loop === ball.loop;
+  const previousLoopBalls = sameLoop ? previous.loopBalls ?? [] : [];
+  const loopBalls = previousLoopBalls.some((item) => item.seq === ball.seq)
+    ? previousLoopBalls
+    : [...previousLoopBalls, ball];
+
   return {
     ...previous,
     loop: ball.loop,
@@ -53,6 +60,7 @@ export function applyBallToMatch(previous: MatchState, ball: Ball): MatchState {
     openInnings: target.innings,
     openOver: target.over,
     nextOver: target,
+    loopBalls,
     latestSeq: ball.seq
   };
 }

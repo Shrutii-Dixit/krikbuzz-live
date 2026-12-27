@@ -1,3 +1,4 @@
+import { plural } from "../lib/plural";
 import type { Ball } from "../matches/ball";
 import { getMatchProgress, inningsComplete, type ProgressBall } from "../matches/score";
 import type { QuestionType } from "./classifier";
@@ -56,10 +57,6 @@ export function buildMatchStats(
   };
 }
 
-function plural(count: number, word: string): string {
-  return `${count} ${word}${count === 1 ? "" : "s"}`;
-}
-
 // Every number in these answers is computed from stored balls in code.
 export function answerQuestion(type: QuestionType, stats: MatchStats): string {
   const { activeScore, firstScore, secondScore } = stats.progress;
@@ -77,7 +74,7 @@ export function answerQuestion(type: QuestionType, stats: MatchStats): string {
     case "boundaries":
       return `This innings has ${plural(stats.boundaries.fours, "four")} and ${plural(stats.boundaries.sixes, "six")}.`;
     case "extras":
-      return `This innings has ${stats.extras.wides} wides and ${stats.extras.noBalls} no-balls.`;
+      return `This innings has ${plural(stats.extras.wides, "wide")} and ${plural(stats.extras.noBalls, "no-ball")}.`;
     case "balls_left": {
       if (inningsComplete(activeScore)) {
         return "This innings is complete.";
@@ -85,13 +82,13 @@ export function answerQuestion(type: QuestionType, stats: MatchStats): string {
       const remaining = Math.max(0, 120 - activeScore.legalBalls);
       const remainingOvers = Math.floor(remaining / 6);
       const extraBalls = remaining % 6;
-      return `There are ${remaining} legal balls left (${remainingOvers}.${extraBalls} overs) in this innings.`;
+      return `There ${remaining === 1 ? "is" : "are"} ${plural(remaining, "legal ball")} left (${remainingOvers}.${extraBalls} overs) in this innings.`;
     }
     case "last_over":
       if (!stats.lastOver) {
         return "No balls have been bowled in this innings yet.";
       }
-      return `In over ${stats.lastOver.over}, there have been ${stats.lastOver.runs} runs and ${stats.lastOver.wickets} wickets so far.`;
+      return `In over ${stats.lastOver.over}, there have been ${plural(stats.lastOver.runs, "run")} and ${plural(stats.lastOver.wickets, "wicket")} so far.`;
     case "target":
       if (!stats.progress.firstComplete) {
         return "The first innings is not complete yet, so there is no target.";

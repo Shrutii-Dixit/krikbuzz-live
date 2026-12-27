@@ -161,6 +161,8 @@ matchesRouter.get(
         { innings: 1, ...progress.firstScore },
         { innings: 2, ...progress.secondScore }
       ],
+      // All stored balls of the current loop let the UI compute batter runs after refresh.
+      loopBalls: balls,
       recentBalls,
       latestSeq
     });

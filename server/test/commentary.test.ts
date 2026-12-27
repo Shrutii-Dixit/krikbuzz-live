@@ -217,6 +217,32 @@ describe("commentary stats and template", () => {
     });
     expect(buildTemplateCommentary(stats!)).toBe(TEMPLATE);
   });
+
+  it("uses correct singular and plural wording, including sixes", () => {
+    const twoSixes = [
+      { over: 1, runs: 4 },
+      { over: 1, runs: 4 },
+      { over: 1, runs: 6 },
+      { over: 1, runs: 6 },
+      { over: 1, runs: 0 },
+      { over: 1, runs: 0 }
+    ];
+    expect(buildTemplateCommentary(computeOverStats("demo", 1, 1, 1, twoSixes)!)).toBe(
+      "Over 1: 20 runs, 0 wickets, 2 fours, 2 sixes. 1st innings: 20/0 after 1.0 overs."
+    );
+
+    const noSixes = [
+      { over: 1, runs: 4 },
+      { over: 1, runs: 0 },
+      { over: 1, runs: 0 },
+      { over: 1, runs: 0 },
+      { over: 1, runs: 0 },
+      { over: 1, runs: 0 }
+    ];
+    expect(buildTemplateCommentary(computeOverStats("demo", 1, 1, 1, noSixes)!)).toBe(
+      "Over 1: 4 runs, 0 wickets, 1 four, 0 sixes. 1st innings: 4/0 after 1.0 overs."
+    );
+  });
 });
 
 describe("generateOverCommentary", () => {
@@ -333,8 +359,9 @@ describe("generateOverCommentary", () => {
     }
   });
 
-  it("rejects AI lines with numbers not present in the ball data", async () => {
+  it("rejects AI lines with numbers not present in the ball data and logs why", async () => {
     seedOver();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { entries, unsubscribe } = broadcastCollector();
     try {
       const result = await generateOverCommentary(info, {
@@ -344,8 +371,34 @@ describe("generateOverCommentary", () => {
       expect(entries).toHaveLength(1);
       expect(entries[0].text).toBe(TEMPLATE);
       expect(dbState.cache[0].text).toBe(TEMPLATE);
+      const logs = warn.mock.calls.flat().join("\n");
+      expect(logs).toContain("Commentary AI rejected");
+      expect(logs).toContain("numbers not in ball data");
+      expect(logs).toContain("99");
     } finally {
       unsubscribe();
+      warn.mockRestore();
+    }
+  });
+
+  it("logs the LLM error reason without secrets and keeps the template", async () => {
+    seedOver();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { entries, unsubscribe } = broadcastCollector();
+    try {
+      const result = await generateOverCommentary(info, {
+        callLlm: async () => {
+          throw new Error("request timed out");
+        }
+      });
+      expect(result?.text).toBe(TEMPLATE);
+      expect(entries).toHaveLength(1);
+      const logs = warn.mock.calls.flat().join("\n");
+      expect(logs).toContain("Commentary AI failed");
+      expect(logs).toContain("request timed out");
+    } finally {
+      unsubscribe();
+      warn.mockRestore();
     }
   });
 

@@ -19,6 +19,8 @@ export interface Ball {
 
 export interface BallMessage extends Ball {
   type: "ball";
+  // Set by the server for balls replayed from the database after a reconnect.
+  replayed?: boolean;
 }
 
 export interface Score {
@@ -46,6 +48,7 @@ export interface MatchState {
   openInnings?: number;
   nextOver?: OpenTarget | null;
   inningsScores?: Array<{ innings: number } & Score>;
+  loopBalls?: Ball[];
   recentBalls?: Ball[];
   latestSeq?: number;
 }

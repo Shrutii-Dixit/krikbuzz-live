@@ -254,3 +254,83 @@ API checks: `GET /api/matches/demo/commentary` public; `POST /api/matches/demo/a
 - `npm run build` passed (client `tsc -b && vite build`, server `tsc -p tsconfig.json`).
 - `npm test` passed: 90 tests in 12 files.
 - Groq calls were mocked in tests; no real LLM call or server process was used, so no processes left running. Live-link, real Groq behavior and README checkbox verification remain with the owner.
+
+## Phase 7: UI states, accessibility, voice, PWA
+
+Status: done locally; live verification pending (owner). Voice was cut in the allowed cut order (PWA and visual polish were completed instead).
+
+### Done
+- Dark stadium theme with one bright accent (`volt` #d9ff4a) in `client/tailwind.config.js` and `client/src/style.css`; mobile-first layout (`max-w-md`, designed for 360px screens) with a sticky top header. No real logos, photos or real cricketers: abstract stumps-and-ball icons in `client/public/` and fictional teams `Malabar Monsoon` vs `Nilgiri Nomads` with fictional full player names in `client/src/lib/presentation.ts`.
+- Sticky large-score header (`Scoreboard.tsx`): score, overs, CRR, current batter runs/balls, open-target pill. Shows `Open: Next loop Over 1` at loop end. Both the header and `PredictionsPanel` use the shared `describeOpenTarget`/`targetKey` helpers so they agree, and being logged out no longer shows a misleading "Locked" label.
+- Tabs `Live / Predict / Chat / Ask / Leaderboard` (`HomePage.tsx`) with proper `tablist`/`tab`/`tabpanel` ARIA, roving `tabIndex`, ArrowLeft/ArrowRight/Home/End keyboard navigation, and a visible `:focus-visible` volt outline. All panels have loading/empty/error states (feed errors also have retry).
+- `This over` chip strip (`ThisOver.tsx` + `ballChip` in `matchStats.ts`) with distinct labels/colours: `4` volt, `6` violet, `W` red, `WD` amber, `NB` orange, dot/runs neutral. Shown for the latest over of the current loop and innings, rebuilt from stored balls so it survives refresh.
+- Batter runs and milestone detection are computed from stored balls of the current loop and innings only (`client/src/lib/matchStats.ts`); wides give 0 batter runs and no ball faced, no-balls subtract the 1-run penalty and count as a ball faced. Server `GET /api/matches/:id` now includes `loopBalls` (all stored balls of the current loop) so this works after refresh; `applyBallToMatch` keeps them in sync live and resets them on a new loop.
+- Celebrations (`useMatchEffects.ts`, `EffectsOverlay.tsx`):
+  - 4: scorecard flash + `FOUR!` banner.
+  - 6: `canvas-confetti` burst + large `SIX!`.
+  - Batter 50: fireworks bursts + player card (`FIFTY!`); 100: bigger/longer fireworks + `CENTURY!` card.
+  - Wicket: red `OUT!` banner, no fireworks (wicket takes priority over any boundary/milestone).
+  - Each effect lasts under 2 s, replaces any running effect (never stacked), cleans up timers/confetti, is `pointer-events-none`, and sits below the sticky score header so taps and the score are never blocked/hidden. `prefers-reduced-motion` skips confetti and CSS animations.
+  - Only new live balls celebrate: initial load sets no live event, and server WebSocket replay balls are flagged `replayed: true` (`server/src/ws/hub.ts`) so the client updates the score without celebrating old deliveries. Buffered balls that arrive live during replay still update normally.
+- Accessibility: dedicated `role="status" aria-live="polite"` region announces each new live ball (`describeBallAnnouncement`), score is an `aria-live` region, tabs/panels labelled, decorative overlay `aria-hidden`, form inputs labelled (base 16px text to avoid mobile zoom).
+- PWA (`client/vite.config.ts` + `client/index.html`): `vite-plugin-pwa` with manifest (name, standalone, theme/background `#04080a`, 192/512 PNG + SVG icons), Workbox precache, `navigateFallback`, and `NetworkFirst` runtime caching for the match scorecard and leaderboard/chat/commentary endpoints. Client also saves the last match scorecard in `localStorage`; if the match fetch fails offline, `useLiveMatch` shows the cached scorecard, keeps retrying the WebSocket, and `HomePage` shows an offline banner. Service worker is generated in production builds only (`npm run build` emits `dist/manifest.webmanifest`, `dist/sw.js`, `dist/registerSW.js`).
+- Dependencies added to `client`: `canvas-confetti`; dev: `@types/canvas-confetti`, `vite-plugin-pwa`.
+- Tests added: `client/src/lib/matchStats.test.ts` (batter runs/extras, loop/innings filtering, current batter, latest over, chip tones/labels, four/six/wide/no-ball-four/wicket priority/fifty once/hundred priority, announcements), `client/src/lib/presentation.test.ts` (fictional teams/players, loop-end target wording shared with header, target keys), extended `client/src/lib/liveScore.test.ts` (loopBalls kept, deduped, reset on new loop). Server tests extended: `server/test/ws.test.ts` asserts replayed flags, `server/test/predictions.test.ts` asserts `loopBalls` in `GET /api/matches/:id`. Total: 109 tests in 14 files.
+
+### Pending
+- Owner deploys Phase 7 to Render and verifies on the live link: 360px phone layout, sticky score header, tabs and keyboard navigation, this-over chips, 4/6/wicket/50/100 celebrations (only on new live balls, not refresh/replay), reduced motion, loop-end header/prediction agreement, and PWA install/offline scorecard. Tick README boxes only after live verification.
+- Owner may optionally add voice input (cut first in the allowed cut order).
+
+### How to test locally
+```bash
+npm install --include=dev
+npm run build
+npm test
+# production build (needed for PWA service worker):
+npm start
+# open http://localhost:3000 in a mobile viewport (360px wide)
+# tabs: click or focus tablist and use Left/Right/Home/End
+# live tab: watch This over chips and scorecard flash/confetti on boundaries/wickets/milestones
+# predict tab: at loop end header shows "Open: Next loop Over 1" and prediction panel shows the same
+# PWA: DevTools > Application > Manifest/Service Workers; reload once online, then go offline and reload to see the last scorecard
+```
+Note: service worker/PWA install checks need the production server (`npm start`) and `http://localhost` or HTTPS; `npm run dev` does not register the service worker.
+
+### Verified locally
+- `npm run build` passed (client `tsc -b && vite build`, server `tsc -p tsconfig.json`); build emitted `dist/manifest.webmanifest`, `dist/sw.js` (precache 8 entries) and PWA icons.
+- `npm test` passed: 109 tests in 14 files (fireworks/confetti are visual and were not run in a browser; logic is unit tested).
+- `npm audit --omit=dev`: 0 vulnerabilities. Full `npm audit` reports 4 moderate issues in dev build tooling only (`glob`/`minimatch` via `workbox-build`/`vite-plugin-pwa`); no production dependency vulnerabilities.
+- No server was started for this phase, so no processes left running. Live-link, visual and PWA offline behavior verification remain with the owner.
+
+## Live bug fixes before Phase 7 deploy
+
+Status: fixed locally; owner needs to deploy and verify on the live link.
+
+### Fixed
+- Premature over end in `server/src/matches/simulator.ts`: a wide/no-ball as the first delivery of a new over left the legal-ball count on a multiple of 6, so the old condition ended the new over immediately. Over end now requires a legal sixth ball (`outcome.extra === null && settledLegal % 6 === 0`) or the innings ending. Prediction scoring and `notifyOverEnd` (commentary) now fire only at the real over end.
+- Existing bad database rows repaired idempotently on startup in `server/src/db/schema.sql`:
+  - Prediction scores are recomputed from stored balls: completed overs and ended innings get correct scores, unfinished overs go back to `NULL` so the fixed simulator scores them when the over really ends.
+  - `commentary_cache` rows for fake over ends (for example `ball_number = 1` from a wide/no-ball) are deleted; real over-end rows are kept.
+  - Old `sixs` typos already stored in `commentary_cache` text are replaced with `sixes`.
+- Spelling/grammar: shared `server/src/lib/plural.ts` handles `six -> sixes` and singular/plural counts. Commentary templates now say `1 four`, `2 sixes`, `0 sixes`, `1 run`, `1 wicket`; Ask answers use the shared helper too (for example `1 wide` vs `2 wides`, `1 legal ball` vs `2 legal balls`, `1 run` vs `2 runs`).
+- Why AI commentary stayed template-only: the configured Groq models are reasoning models (`openai/gpt-oss-*`), and the old `max_tokens: 100` was fully used by hidden reasoning tokens (`finish_reason=length`, `completion_tokens_details.reasoning_tokens=98`), so `choices[0].message.content` was empty for every configured model and `callGroq` silently returned `null`. A direct probe with `max_tokens: 500` returned non-empty content from both models.
+  - `server/src/ai/groq.ts` now defaults to 500 tokens, logs safe failure details (model name, HTTP status/error code, timeout/network error, empty content with `finish_reason` and reasoning token count; never the API key or prompt) and tries the next model.
+  - Commentary uses 500 tokens, Ask classifier 500, chat moderation 300. `server/src/commentary/service.ts` now logs why an AI reply was kept as template: LLM failure, unavailable, too short, too long, same as template, or numbers not in the ball data (with the offending numbers; prompt tightened to use only numbers verbatim in stats). Accepted AI lines log `Commentary AI accepted`.
+- Regression tests added: simulator no-ball at start of over 16 does not end the over or score predictions until the sixth legal ball; template singular/plural including `sixes`; commentary rejection/LLM-error safe logs; Groq empty-content log and reasoning-friendly token cap. Total: 113 tests in 14 files.
+
+### How to test locally
+```bash
+npm run build
+npm test
+npm start
+# watch server logs after an over ends:
+# "Commentary AI accepted for demo:loop...:innings...:over..." means the AI line replaced the template
+# "Commentary AI rejected ... numbers not in ball data (...)" shows the exact reason if a line is rejected
+# GET /api/matches/demo/commentary should show "sixes" (not "sixs") and AI lines after over ends
+```
+
+### Verified locally
+- `npm run build` passed.
+- `npm test` passed: 113 tests in 14 files.
+- Direct Groq API probe with the configured models (no secrets printed) returned non-empty content with the new token limit.
+- No server was left running; live-link verification and README ticks remain with the owner after deploy.

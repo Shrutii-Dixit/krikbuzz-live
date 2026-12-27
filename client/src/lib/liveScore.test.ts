@@ -167,4 +167,21 @@ describe("applyBallToMatch open over", () => {
     expect(newLoop.score.overs).toBe("0.1");
     expect(newLoop.nextOver).toEqual({ loop: 2, innings: 1, over: 2 });
   });
+
+  it("keeps current-loop balls without duplicates and resets them on a new loop", () => {
+    const first = makeBall({ seq: 1, runs: 4 });
+    const second = makeBall({ seq: 2, ball: 2, runs: 1 });
+    const previous = makeMatch({ loopBalls: [first] });
+
+    const withSecond = applyBallToMatch(previous, second);
+    expect(withSecond.loopBalls?.map((ball) => ball.seq)).toEqual([1, 2]);
+
+    // Replayed duplicate must not be stored twice.
+    const duplicate = applyBallToMatch(withSecond, second);
+    expect(duplicate.loopBalls?.map((ball) => ball.seq)).toEqual([1, 2]);
+
+    const newLoopBall = makeBall({ seq: 3, loop: 2, runs: 6 });
+    const newLoop = applyBallToMatch(duplicate, newLoopBall);
+    expect(newLoop.loopBalls?.map((ball) => ball.seq)).toEqual([3]);
+  });
 });
