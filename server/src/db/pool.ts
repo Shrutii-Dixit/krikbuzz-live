@@ -6,20 +6,23 @@ pg.types.setTypeParser(20, (value) => Number(value));
 
 let pool: pg.Pool | null = null;
 
-export function getPool(): pg.Pool {
+function connectionConfig(): pg.PoolConfig {
   if (!env.DATABASE_URL) {
     throw new Error("DATABASE_URL is required");
   }
 
-  if (!pool) {
-    // Local Postgres usually has no SSL; Neon needs SSL.
-    const isLocal = /localhost|127\.0\.0\.1/.test(env.DATABASE_URL);
-    pool = new pg.Pool({
-      connectionString: env.DATABASE_URL,
-      ssl: isLocal ? undefined : { rejectUnauthorized: false }
-    });
-  }
+  // Local Postgres usually has no SSL; Neon needs SSL.
+  const isLocal = /localhost|127\.0\.0\.1/.test(env.DATABASE_URL);
+  return {
+    connectionString: env.DATABASE_URL,
+    ssl: isLocal ? undefined : { rejectUnauthorized: false }
+  };
+}
 
+export function getPool(): pg.Pool {
+  if (!pool) {
+    pool = new pg.Pool(connectionConfig());
+  }
   return pool;
 }
 

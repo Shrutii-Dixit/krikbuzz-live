@@ -1,6 +1,6 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
 import { z } from "zod";
-import { query } from "../db/pool";
+import { getPool, query } from "../db/pool";
 import { requireAdmin, requireAuth } from "../auth/middleware";
 import { BALL_COLUMNS, toBall, type Ball, type BallRow } from "./ball";
 import { computeScore, type Score } from "./score";
@@ -80,24 +80,60 @@ matchesRouter.get(
 matchesRouter.get(
   "/:id",
   handle(async (request, response) => {
-    const matchResult = await query<MatchRow>(
-      "SELECT id, name, current_loop FROM matches WHERE id = $1",
-      [request.params.id]
-    );
-    const match = matchResult.rows[0];
-    if (!match) {
+    // Read score, recent balls and latestSeq from one snapshot so a new ball cannot
+    // land between queries and make the initial score disagree with the WS cursor.
+    const snapshot = await (async () => {
+      const client = await getPool().connect();
+      try {
+        await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+        const matchResult = await client.query<MatchRow>(
+          "SELECT id, name, current_loop FROM matches WHERE id = $1",
+          [request.params.id]
+        );
+        const match = matchResult.rows[0];
+        if (!match) {
+          await client.query("ROLLBACK");
+          return null;
+        }
+
+        const ballsResult = await client.query<BallRow>(
+          `SELECT ${BALL_COLUMNS}
+           FROM balls
+           WHERE match_id = $1 AND loop = $2
+           ORDER BY seq ASC`,
+          [match.id, match.current_loop]
+        );
+
+        const recentResult = await client.query<BallRow>(
+          `SELECT ${BALL_COLUMNS}
+           FROM balls
+           WHERE match_id = $1
+           ORDER BY seq DESC
+           LIMIT 20`,
+          [match.id]
+        );
+
+        await client.query("COMMIT");
+        return {
+          match,
+          balls: ballsResult.rows.map(toBall),
+          recentBalls: recentResult.rows.map(toBall).reverse()
+        };
+      } catch (error) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw error;
+      } finally {
+        client.release();
+      }
+    })();
+
+    if (!snapshot) {
       response.status(404).json({ error: "Match not found" });
       return;
     }
 
-    const ballsResult = await query<BallRow>(
-      `SELECT ${BALL_COLUMNS}
-       FROM balls
-       WHERE match_id = $1 AND loop = $2
-       ORDER BY seq ASC`,
-      [match.id, match.current_loop]
-    );
-    const balls = ballsResult.rows.map(toBall);
+    const { match, balls, recentBalls } = snapshot;
+    const latestSeq = recentBalls.length > 0 ? recentBalls[recentBalls.length - 1].seq : 0;
 
     const firstScore = scoreInnings(balls, 1);
     const secondScore = scoreInnings(balls, 2);
@@ -128,7 +164,9 @@ matchesRouter.get(
       inningsScores: [
         { innings: 1, ...firstScore },
         { innings: 2, ...secondScore }
-      ]
+      ],
+      recentBalls,
+      latestSeq
     });
   })
 );

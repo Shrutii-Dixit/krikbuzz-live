@@ -54,7 +54,7 @@ Status: done locally against the real database; live deploy pending (owner).
 
 ### Pending
 - Owner deploys Phase 2 to Render and ticks README feature boxes only after verifying on the live link.
-- WebSocket live broadcast (Phase 3) is not built yet; balls currently persist and are available through the REST API.
+- WebSocket live broadcast is built in Phase 3 below.
 
 ### How to test locally
 ```bash
@@ -74,3 +74,54 @@ npm start
 - `npm test` passed (15 tests).
 - Production server started against the PostgreSQL database in root `.env`: schema applied, demo match seeded, balls stored and returned by the API, `seq` increasing, signup/login worked, fan simulate returned 403, admin login + simulate returned 200 with a new ball.
 - `npm audit`: 0 vulnerabilities.
+
+## Phase 3: WebSocket, reconnect, load test
+
+Status: done locally; live link load test pending (owner).
+
+### Done
+- `server/src/ws/hub.ts`: WebSocket server on `/ws?matchId=<id>&since=<seq>` using the same HTTP server. Validates query with zod (bad/missing params close with 1008).
+- Reconnect flow: without `since` the socket is live only. With `since` it buffers live balls while loading `balls` with `seq > since` ascending from Postgres, sends replay, flushes buffered balls above the last sent seq (no gaps/duplicates), then goes live.
+- Every ball message is `{"type":"ball", ...ball}` with increasing integer `seq`. Heartbeat ping/pong runs every 30 s; sockets that miss a pong or have more than 1 MB buffered are terminated.
+- `server/src/matches/simulator.ts`: after a ball commits, `notifyBall` calls hub listeners (store first, then broadcast). Both the timer and `POST /api/matches/:id/simulate` use this same path.
+- Single-writer safeguard: `SIM_ENABLED` env in `server/src/config/env.ts` (default `true`, `false` disables only the timer; admin simulate still works). Added `simulator_locks` table in `server/src/db/schema.sql`; the simulator holds a short database lease, renews it before every ball, retries every 3 s if another instance owns it, and releases it on shutdown. A table lease was used instead of a session advisory lock because Neon's pooled connection URL (`-pooler`/PgBouncer) does not keep session advisory locks on the same backend reliably.
+- `server/src/index.ts`: creates the HTTP server, attaches the WebSocket hub, starts the simulator conditionally, and releases lease/hub/pool on SIGINT/SIGTERM.
+- `GET /api/matches/:id` now also returns `recentBalls` (latest 20, ascending) and `latestSeq` so the client can render the scorecard immediately and connect with `since=<latestSeq>`. Score, recent balls and `latestSeq` are read in one repeatable-read snapshot so a ball arriving mid-request cannot make the score and cursor disagree.
+- Client (mobile-first, Tailwind): `client/src/hooks/useLiveMatch.ts`, `client/src/lib/liveScore.ts`, `client/src/lib/types.ts`, `client/src/components/Scoreboard.tsx`, `BallFeed.tsx`, `ConnectionBadge.tsx`, `client/src/pages/HomePage.tsx`.
+  - Live scoreboard and reverse-chronological ball feed update from WebSocket balls; initial score/balls from REST.
+  - Connection badge shows Loading, Connecting, Live, Reconnecting, Offline; loading skeleton, empty feed state, and error state with retry.
+  - Auto reconnect with exponential backoff (1 s, 2 s, 4 s, 8 s, capped 15 s) reuses the last received `seq` so the server replays missed balls. No gap check based on `seq + 1` because `seq` is global across matches.
+  - Vite dev server proxies `/ws` to `localhost:3000`.
+- `scripts/loadtest.mjs`: connects 50 clients to a given URL, reports delivery delay (avg/p95/max and count over 1 s), fan-out spread, missing seqs versus REST `GET /balls` (works even when another match interleaves global `seq`), duplicates, and runs one disconnect/reconnect replay test. Optional env overrides: `LOADTEST_CLIENTS`, `LOADTEST_SECONDS`, `LOADTEST_MAX_DELAY_MS`, `LOADTEST_MATCH_ID`.
+- `server/test/ws.test.ts`: tests replay + live buffering + duplicate removal, no-`since` live only, and invalid query close codes. Total test suite: 18 tests in 5 files.
+- `.env.example` includes `SIM_ENABLED=true`.
+- `server/src/matches/simulator.ts` now stores `created_at` from the app server clock (not DB clock) so client/loadtest delay measurements are not skewed by DB clock drift.
+
+### Pending
+- Owner deploys Phase 3 on Render, tests the live link UI and runs `node scripts/loadtest.mjs https://your-live-url`; tick README boxes only after live verification.
+- Owner changes `.env` locally to `SIM_ENABLED=false` when testing against the shared production database (already done for these local checks; never commit `.env`).
+- Note: deploy overlap safety only coordinates instances running this Phase 3 code; the older Phase 2 deployment does not hold the lease. Once Phase 3 is deployed, future rolling overlaps are covered.
+
+### How to test locally
+```bash
+npm install --include=dev
+npm run build
+npm test
+npm run dev
+# open http://localhost:5173 (Vite proxies /api and /ws to :3000)
+# or production: npm start -> open http://localhost:3000
+# load test against the running server:
+node scripts/loadtest.mjs http://localhost:3000
+# load test against live deploy:
+node scripts/loadtest.mjs https://your-app.onrender.com
+```
+Use `SIM_ENABLED=false` in `.env` for local UI/API checks when sharing the production database (admin simulate still bowls a ball).
+
+### Verified locally
+- `npm run build` passed.
+- `npm test` passed (18 tests, 5 files).
+- `npm audit --omit=dev`: 0 vulnerabilities.
+- Load test (local server `SIM_ENABLED=false`, temp match fed via admin simulate every 2.5 s, 50 clients, 12 s): 3 match balls (global seq 305..310), delay avg 222 ms / p95 261 ms / max 262 ms (0 over 1 s), max fan-out spread 24 ms, missing seqs per-client 0 and global 0, duplicates 0, reconnect missed 1 ball and replayed 1 with 0 duplicates, `RESULT: PASS`.
+- Restart resume (temporary match, simulator process stopped and restarted after 1 s): first run stored 4 balls (last seq 409), second run continued to 8 balls (last seq 421), seq strictly increasing, new deliveries continued at `1.5`, `1.6`, `2.1`, `2.2` without resetting.
+- Lease/single-writer probe with two concurrent simulator processes on a temporary match: first logged `lease acquired`, second logged `waiting for another instance to release the lease`; after the first stopped, the second acquired the lease and continued; ball timestamps showed no overlapping writer periods. Temporary matches cleaned up.
+- Production server smoke test with `SIM_ENABLED=false`: `/api/health` 200, `/` served the built client, WebSocket replay after `since` returned `ball:467, ball:468` in order, shutdown clean. No server processes left running.

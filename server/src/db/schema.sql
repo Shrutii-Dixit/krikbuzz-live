@@ -33,6 +33,14 @@ CREATE TABLE IF NOT EXISTS balls (
 CREATE INDEX IF NOT EXISTS balls_match_seq_idx ON balls (match_id, seq);
 CREATE INDEX IF NOT EXISTS balls_match_loop_idx ON balls (match_id, loop);
 
+-- Short lease so only one server instance runs the simulator during deploy overlaps.
+-- A table lease works through Neon's pooled connections (session advisory locks do not).
+CREATE TABLE IF NOT EXISTS simulator_locks (
+  match_id TEXT PRIMARY KEY REFERENCES matches(id) ON DELETE CASCADE,
+  holder TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS predictions (
   id BIGSERIAL PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

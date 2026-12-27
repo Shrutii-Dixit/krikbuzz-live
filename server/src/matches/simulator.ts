@@ -1,5 +1,27 @@
-import { getPool } from "../db/pool";
+import { randomUUID } from "node:crypto";
+import { getPool, query } from "../db/pool";
 import { BALL_COLUMNS, toBall, type Ball, type BallRow, type ExtraType } from "./ball";
+
+type BallListener = (ball: Ball) => void;
+const ballListeners = new Set<BallListener>();
+
+// The WebSocket hub subscribes here; called only after the ball is committed.
+export function onBall(listener: BallListener): () => void {
+  ballListeners.add(listener);
+  return () => {
+    ballListeners.delete(listener);
+  };
+}
+
+function notifyBall(ball: Ball): void {
+  for (const listener of ballListeners) {
+    try {
+      listener(ball);
+    } catch (error) {
+      console.error("Ball listener error:", error instanceof Error ? error.message : error);
+    }
+  }
+}
 
 // Fixed seed: every loop starts from delivery index 0 and produces the same match.
 const SEED = 0x9e3779b9;
@@ -139,8 +161,8 @@ async function bowlOnce(matchId: string): Promise<Ball | null> {
 
     const inserted = await client.query<BallRow>(
       `INSERT INTO balls
-         (match_id, loop, innings, over_number, ball_number, runs, extra, wicket, batter, bowler)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         (match_id, loop, innings, over_number, ball_number, runs, extra, wicket, batter, bowler, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        RETURNING ${BALL_COLUMNS}`,
       [
         matchId,
@@ -152,12 +174,17 @@ async function bowlOnce(matchId: string): Promise<Ball | null> {
         outcome.extra,
         outcome.wicket,
         batter,
-        bowler
+        bowler,
+        // Use the app server clock so clients can measure delivery delay without DB clock skew.
+        new Date()
       ]
     );
 
+    const ball = toBall(inserted.rows[0]);
     await client.query("COMMIT");
-    return toBall(inserted.rows[0]);
+    // Store first, then notify the hub; a ball seen by anyone is always replayable.
+    notifyBall(ball);
+    return ball;
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw error;
@@ -166,37 +193,160 @@ async function bowlOnce(matchId: string): Promise<Ball | null> {
   }
 }
 
-let simulatorRunning = false;
+const LOCK_RETRY_MS = 3000;
 
-export function startSimulator(matchId = "demo", intervalMs = 2500): () => void {
-  if (simulatorRunning) {
-    return () => undefined;
-  }
-  simulatorRunning = true;
-
+// Starts the looping simulator only while this instance holds the database lease.
+// A table lease works through Neon's pooled connections; a dead instance's lease expires.
+export async function startSimulator(matchId = "demo", intervalMs = 2500): Promise<() => Promise<void>> {
   let stopped = false;
-  let timer: NodeJS.Timeout | null = null;
+  let hasLease = false;
+  let activeTimer: NodeJS.Timeout | null = null;
+  let retryTimer: NodeJS.Timeout | null = null;
+  let acquireInFlight = false;
+  let waitingLogged = false;
+  let lastLockErrorAt = 0;
+
+  const holder = `${process.pid}-${randomUUID()}`;
+  const leaseTtlMs = Math.max(10_000, intervalMs * 3 + 2000);
+
+  const clearLoop = (): void => {
+    if (activeTimer) {
+      clearTimeout(activeTimer);
+      activeTimer = null;
+    }
+  };
+
+  const scheduleRetry = (delay = LOCK_RETRY_MS): void => {
+    if (stopped || retryTimer) {
+      return;
+    }
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      void acquireLease();
+    }, delay);
+  };
+
+  const releaseLease = async (): Promise<void> => {
+    await query("DELETE FROM simulator_locks WHERE match_id = $1 AND holder = $2", [
+      matchId,
+      holder
+    ]);
+  };
+
+  const loseLease = (): void => {
+    if (!hasLease) {
+      return;
+    }
+    hasLease = false;
+    waitingLogged = false;
+    clearLoop();
+    if (!stopped) {
+      console.warn("Simulator lease lost; retrying");
+      scheduleRetry(1000);
+    }
+  };
+
+  const renewLease = async (): Promise<boolean> => {
+    try {
+      const result = await query(
+        `UPDATE simulator_locks
+         SET expires_at = NOW() + ($3 * INTERVAL '1 millisecond')
+         WHERE match_id = $1 AND holder = $2
+         RETURNING match_id`,
+        [matchId, holder, leaseTtlMs]
+      );
+      if (result.rowCount === 0) {
+        loseLease();
+        return false;
+      }
+      return true;
+    } catch {
+      loseLease();
+      return false;
+    }
+  };
 
   const tick = async (): Promise<void> => {
+    if (stopped || !hasLease) {
+      return;
+    }
     const startedAt = Date.now();
     try {
+      // Confirm the lease before every ball so an expired holder never writes.
+      if (!(await renewLease())) {
+        return;
+      }
       await bowlBall(matchId);
     } catch (error) {
       console.error(`Simulator error: ${error instanceof Error ? error.message : String(error)}`);
     }
-    if (!stopped) {
-      // Keep starts close to every 2.5s even if a query takes a little time.
-      timer = setTimeout(tick, Math.max(0, intervalMs - (Date.now() - startedAt)));
+    if (stopped || !hasLease) {
+      return;
+    }
+    // Keep starts close to every 2.5s even if a query takes a little time.
+    activeTimer = setTimeout(() => void tick(), Math.max(0, intervalMs - (Date.now() - startedAt)));
+  };
+
+  const acquireLease = async (): Promise<void> => {
+    if (stopped || hasLease || acquireInFlight) {
+      return;
+    }
+    acquireInFlight = true;
+    try {
+      const result = await query(
+        `INSERT INTO simulator_locks (match_id, holder, expires_at)
+         VALUES ($1, $2, NOW() + ($3 * INTERVAL '1 millisecond'))
+         ON CONFLICT (match_id) DO UPDATE
+           SET holder = EXCLUDED.holder, expires_at = EXCLUDED.expires_at
+         WHERE simulator_locks.expires_at <= NOW()
+         RETURNING holder`,
+        [matchId, holder, leaseTtlMs]
+      );
+
+      if (result.rowCount === 0) {
+        if (!waitingLogged) {
+          console.log("Simulator waiting for another instance to release the lease");
+          waitingLogged = true;
+        }
+        scheduleRetry();
+        return;
+      }
+
+      if (stopped) {
+        await releaseLease().catch(() => undefined);
+        return;
+      }
+
+      hasLease = true;
+      waitingLogged = false;
+      console.log(`Simulator active for ${matchId} (lease acquired)`);
+      activeTimer = setTimeout(() => void tick(), 0);
+    } catch (error) {
+      if (!stopped) {
+        const now = Date.now();
+        if (now - lastLockErrorAt > 15000) {
+          lastLockErrorAt = now;
+          console.error(
+            `Simulator lease attempt failed: ${error instanceof Error ? error.message : String(error)}`
+          );
+        }
+        scheduleRetry();
+      }
+    } finally {
+      acquireInFlight = false;
     }
   };
 
-  timer = setTimeout(tick, 0);
+  await acquireLease();
 
-  return () => {
+  return async () => {
     stopped = true;
-    simulatorRunning = false;
-    if (timer) {
-      clearTimeout(timer);
+    clearLoop();
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
     }
+    hasLease = false;
+    await releaseLease().catch(() => undefined);
   };
 }

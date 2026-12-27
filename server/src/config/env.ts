@@ -12,7 +12,13 @@ const envSchema = z.object({
   GROQ_MODELS: z.string().optional(),
   ADMIN_EMAIL: z.string().optional(),
   ADMIN_PASSWORD: z.string().optional(),
-  PORT: z.coerce.number().int().min(1).max(65535).default(3000)
+  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  // Set SIM_ENABLED=false for local checks against the shared database.
+  SIM_ENABLED: z
+    .string()
+    .optional()
+    .default("true")
+    .transform((value) => value.trim().toLowerCase() !== "false")
 });
 
 export const env = envSchema.parse(process.env);
