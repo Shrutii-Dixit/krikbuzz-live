@@ -68,10 +68,36 @@ CREATE INDEX IF NOT EXISTS chat_messages_match_id_idx ON chat_messages (match_id
 CREATE TABLE IF NOT EXISTS commentary_cache (
   id BIGSERIAL PRIMARY KEY,
   match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  loop INTEGER NOT NULL DEFAULT 1 CHECK (loop >= 1),
   innings INTEGER NOT NULL CHECK (innings IN (1, 2)),
   over_number INTEGER NOT NULL CHECK (over_number >= 1),
   ball_number INTEGER NOT NULL CHECK (ball_number >= 1),
   text TEXT NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  UNIQUE (match_id, innings, over_number, ball_number)
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Older databases (Phase 2) lack loop and have a unique constraint without it.
+ALTER TABLE commentary_cache ADD COLUMN IF NOT EXISTS loop INTEGER NOT NULL DEFAULT 1 CHECK (loop >= 1);
+
+DO $$
+DECLARE constraint_name text;
+BEGIN
+  FOR constraint_name IN
+    SELECT con.conname
+    FROM pg_constraint con
+    JOIN pg_class rel ON rel.oid = con.conrelid
+    WHERE rel.relname = 'commentary_cache'
+      AND con.contype = 'u'
+      AND NOT EXISTS (
+        SELECT 1
+        FROM unnest(con.conkey) AS cols(attnum)
+        JOIN pg_attribute att ON att.attrelid = rel.oid AND att.attnum = cols.attnum
+        WHERE att.attname = 'loop'
+      )
+  LOOP
+    EXECUTE format('ALTER TABLE commentary_cache DROP CONSTRAINT %I', constraint_name);
+  END LOOP;
+END $$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS commentary_cache_loop_key
+  ON commentary_cache (match_id, loop, innings, over_number, ball_number);

@@ -207,3 +207,50 @@ API check: `POST /api/matches/demo/chat` with `Authorization: Bearer <fan token>
 - `npm run build` passed (client `tsc -b && vite build`, server `tsc -p tsconfig.json`).
 - `npm test` passed: 65 tests in 9 files.
 - No server was started for this phase, so no processes left running. Live-link and README checkbox verification remain with the owner.
+
+## Phase 6: AI features (commentary and Ask the match)
+
+Status: done locally with mocked LLM; live deploy, real Groq check and live verification pending (owner). AI innings summary was left out because it is optional in the cut order and not part of the contract.
+
+### Done
+- Shared Groq helper (`server/src/ai/groq.ts`): reads `GROQ_API_KEY` and model names from `GROQ_MODELS` (comma-separated), tries each model in order, 3 s timeout per model, moves to the next model on error, timeout, non-OK response or 429, returns `null` when all fail so callers use a non-AI fallback. No key or no models means no fetch call.
+- Commentary (`server/src/commentary/`):
+  - Simulator fires a new `onOverEnd` event after the over-ending ball is stored, broadcast and leaderboard-scored; `server/src/index.ts` listens and starts commentary as fire-and-forget background work so live balls are never delayed.
+  - `stats.ts`: pure `computeOverStats` uses stored balls for the match/loop/innings/over to compute over runs, wickets, fours, sixes and score; `buildTemplateCommentary` builds the plain template line; `hasOnlyGroundedNumbers` rejects any AI line containing a number not present in those stats.
+  - `service.ts`: cache is checked first by `(match_id, loop, innings, over)`; on miss it loads stored balls, stores and broadcasts the template line at once, then makes one background LLM call for the over. Valid grounded AI text replaces the cached/broadcast line; failures, timeouts or ungrounded lines keep the template. Duplicate in-flight calls for the same over are deduped.
+  - Schema: `commentary_cache` now has `loop` and a unique index on `(match_id, loop, innings, over_number, ball_number)`; startup SQL safely adds `loop` and drops the old unique constraint on existing databases. This reconciles the earlier innings/over/ball wording with the match/loop/innings/over cache key.
+  - WebSocket hub broadcasts `{ "type": "commentary", "matchId", "commentary": { id, matchId, loop, innings, over, ball, text, createdAt } }` after storage, without changing ball replay/dedupe or other message types.
+  - `GET /api/matches/:id/commentary` (public) returns the latest 20 entries in ascending order for initial UI load; 404 for unknown match.
+- Ask the match (`server/src/ask/`):
+  - `POST /api/matches/:id/ask { question }` requires Bearer auth (401), zod validates trimmed question length 1..300 (400), 404 for unknown match, in-memory rate limit 5 questions per 10 s per user (6th returns 429 with `Retry-After: 10`).
+  - `classifier.ts`: the LLM may only reply with one fixed label (`score`, `summary`, `run_rate`, `innings_scores`, `boundaries`, `extras`, `balls_left`, `last_over`, `target`, or `UNANSWERABLE`). Prompt-injection/secret-extraction attempts are refused locally before any LLM call; questions are passed to the LLM as untrusted data and no secrets are included. If the LLM is unavailable or returns an unusable reply, local keyword rules pick a label or refuse.
+  - `stats.ts`: every number in an answer is computed in code from stored balls for the match/current loop; the LLM never writes the answer text. Unanswerable/off-topic questions return a plain refusal answer.
+  - `cache.ts`: normalized repeated questions are cached per match, user question and latest ball `seq`, so a new ball naturally invalidates old answers.
+- Client (mobile-first, Tailwind):
+  - `useLiveMatch` loads recent commentary (`GET /api/matches/:id/commentary`), listens for `type: "commentary"` WS messages, updates the entry for the same match/loop/innings/over in place (template replaced by AI line) and exposes loading/ready/error state.
+  - `CommentaryFeed` renders plain-text over summaries newest-first with loading, empty, error+retry states.
+  - `AskPanel` has suggested questions, a 300-char input for logged-in users, login hint when logged out, loading/empty/error states with retry, 401/429/400 messages, and plain-text answers.
+  - Added both panels to `HomePage`.
+- Tests: `server/test/groq.test.ts` (missing key/models, model retry on 429/error, all fail, timeout), `server/test/commentary.test.ts` (stats/template, template then grounded AI, cache hit and one LLM call per over, loop-keyed cache, LLM failure fallback, ungrounded number rejection, empty-over guard, public recent commentary route), `server/test/ask.test.ts` (401/400/404, LLM label-only flow and code-computed stats, supported question types, refusals, injection block without LLM, cache invalidation on new ball, local fallback, rate limit 429 and per-user), `server/test/ws.test.ts` (commentary broadcast without changing ball messages). Total: 90 tests in 12 files.
+
+### Pending
+- Owner deploys Phase 6 to Render and verifies on the live link: commentary appears after each over and updates when AI text arrives, `GET /api/matches/demo/commentary` works, Ask requires login, answers match the scoreboard, off-topic/secret questions are refused, 6th Ask in 10 s returns 429. Tick README boxes only after live verification.
+- Owner checks `GROQ_API_KEY` and `GROQ_MODELS` are set on Render; without them templates and local Ask fallback still work.
+
+### How to test locally
+```bash
+npm install --include=dev
+npm run build
+npm test
+npm run dev
+# open http://localhost:5173
+# wait for an over to end (or use admin simulate): commentary card shows the template first, then a grounded AI line if Groq is configured
+# log in, try suggested Ask buttons or type "What is the score?"; answer should match scoreboard
+# ask "Who will win the World Cup?" -> refusal; ask 6 questions quickly -> 429
+```
+API checks: `GET /api/matches/demo/commentary` public; `POST /api/matches/demo/ask` with `Authorization: Bearer <fan token>` and `{ "question": "What is the run rate?" }` returns `{ "answer": "..." }`. With no `GROQ_API_KEY`, templates and local keyword matching answer supported question types.
+
+### Verified locally
+- `npm run build` passed (client `tsc -b && vite build`, server `tsc -p tsconfig.json`).
+- `npm test` passed: 90 tests in 12 files.
+- Groq calls were mocked in tests; no real LLM call or server process was used, so no processes left running. Live-link, real Groq behavior and README checkbox verification remain with the owner.

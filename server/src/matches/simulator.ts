@@ -5,8 +5,17 @@ import { bucketForRuns, bucketIndex } from "./predictions";
 
 type BallListener = (ball: Ball) => void;
 type LeaderboardListener = (matchId: string) => void;
+export interface OverEndInfo {
+  matchId: string;
+  loop: number;
+  innings: number;
+  over: number;
+  ball: number;
+}
+type OverEndListener = (info: OverEndInfo) => void;
 const ballListeners = new Set<BallListener>();
 const leaderboardListeners = new Set<LeaderboardListener>();
+const overEndListeners = new Set<OverEndListener>();
 
 // The WebSocket hub subscribes here; called only after the ball is committed.
 export function onBall(listener: BallListener): () => void {
@@ -20,6 +29,13 @@ export function onLeaderboard(listener: LeaderboardListener): () => void {
   leaderboardListeners.add(listener);
   return () => {
     leaderboardListeners.delete(listener);
+  };
+}
+
+export function onOverEnd(listener: OverEndListener): () => void {
+  overEndListeners.add(listener);
+  return () => {
+    overEndListeners.delete(listener);
   };
 }
 
@@ -39,6 +55,16 @@ function notifyLeaderboard(matchId: string): void {
       listener(matchId);
     } catch (error) {
       console.error("Leaderboard listener error:", error instanceof Error ? error.message : error);
+    }
+  }
+}
+
+function notifyOverEnd(info: OverEndInfo): void {
+  for (const listener of overEndListeners) {
+    try {
+      listener(info);
+    } catch (error) {
+      console.error("Over-end listener error:", error instanceof Error ? error.message : error);
     }
   }
 }
@@ -242,6 +268,8 @@ async function bowlOnce(matchId: string): Promise<Ball | null> {
     notifyBall(ball);
     if (overEnded) {
       notifyLeaderboard(matchId);
+      // Listeners kick off background work (commentary); they must not await here.
+      notifyOverEnd({ matchId, loop, innings, over, ball: ball.ball });
     }
     return ball;
   } catch (error) {

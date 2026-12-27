@@ -3,7 +3,8 @@ import { app } from "./app";
 import { env, assertServerEnv } from "./config/env";
 import { initDatabase } from "./db";
 import { closePool } from "./db/pool";
-import { startSimulator } from "./matches/simulator";
+import { generateOverCommentary } from "./commentary/service";
+import { onOverEnd, startSimulator } from "./matches/simulator";
 import { attachWebSocket } from "./ws/hub";
 
 async function main(): Promise<void> {
@@ -12,6 +13,16 @@ async function main(): Promise<void> {
 
   const server = createServer(app);
   const hub = attachWebSocket(server);
+
+  // Fire-and-forget: commentary never delays ball storage or WebSocket delivery.
+  const unsubscribeOverEnd = onOverEnd((info) => {
+    void generateOverCommentary(info).catch((error: unknown) => {
+      console.error(
+        "Commentary generation failed:",
+        error instanceof Error ? error.message : error
+      );
+    });
+  });
 
   let stopSimulator: (() => Promise<void>) | null = null;
   if (env.SIM_ENABLED) {
@@ -32,6 +43,7 @@ async function main(): Promise<void> {
     shuttingDown = true;
     console.log(`Shutting down (${signal})`);
 
+    unsubscribeOverEnd();
     if (stopSimulator) {
       await stopSimulator();
     }

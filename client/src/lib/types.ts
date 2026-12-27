@@ -91,6 +91,23 @@ export interface ChatMessageWs {
   message: ChatMessage;
 }
 
+export interface CommentaryEntry {
+  id: number;
+  matchId: string;
+  loop: number;
+  innings: number;
+  over: number;
+  ball: number;
+  text: string;
+  createdAt: string;
+}
+
+export interface CommentaryWsMessage {
+  type: "commentary";
+  matchId: string;
+  commentary: CommentaryEntry;
+}
+
 export interface Prediction {
   id: number;
   userId: number;

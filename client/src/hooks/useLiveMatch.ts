@@ -4,12 +4,14 @@ import type {
   Ball,
   BallMessage,
   ChatMessage,
+  CommentaryEntry,
   LeaderboardEntry,
   MatchState
 } from "../lib/types";
 
 export type ConnectionStatus = "loading" | "connecting" | "live" | "reconnecting" | "error";
-export type ChatStatus = "loading" | "ready" | "error";
+export type FeedStatus = "loading" | "ready" | "error";
+export type ChatStatus = FeedStatus;
 
 export interface LiveMatchState {
   match: MatchState | null;
@@ -18,6 +20,9 @@ export interface LiveMatchState {
   chatMessages: ChatMessage[];
   chatStatus: ChatStatus;
   chatError: string | null;
+  commentary: CommentaryEntry[];
+  commentaryStatus: FeedStatus;
+  commentaryError: string | null;
   status: ConnectionStatus;
   error: string | null;
   reload: () => void;
@@ -26,6 +31,7 @@ export interface LiveMatchState {
 
 const MAX_BALLS = 60;
 const MAX_CHAT_MESSAGES = 100;
+const MAX_COMMENTARY_ENTRIES = 20;
 const MAX_BACKOFF_MS = 15_000;
 
 function appendChatMessage(previous: ChatMessage[], message: ChatMessage): ChatMessage[] {
@@ -35,6 +41,23 @@ function appendChatMessage(previous: ChatMessage[], message: ChatMessage): ChatM
   return [...previous, message].slice(-MAX_CHAT_MESSAGES);
 }
 
+function upsertCommentary(previous: CommentaryEntry[], entry: CommentaryEntry): CommentaryEntry[] {
+  const index = previous.findIndex(
+    (item) =>
+      item.id === entry.id ||
+      (item.matchId === entry.matchId &&
+        item.loop === entry.loop &&
+        item.innings === entry.innings &&
+        item.over === entry.over)
+  );
+  if (index >= 0) {
+    const next = [...previous];
+    next[index] = entry;
+    return next;
+  }
+  return [...previous, entry].slice(-MAX_COMMENTARY_ENTRIES);
+}
+
 export function useLiveMatch(matchId: string): LiveMatchState {
   const [match, setMatch] = useState<MatchState | null>(null);
   const [balls, setBalls] = useState<Ball[]>([]);
@@ -42,6 +65,9 @@ export function useLiveMatch(matchId: string): LiveMatchState {
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatStatus, setChatStatus] = useState<ChatStatus>("loading");
   const [chatError, setChatError] = useState<string | null>(null);
+  const [commentary, setCommentary] = useState<CommentaryEntry[]>([]);
+  const [commentaryStatus, setCommentaryStatus] = useState<FeedStatus>("loading");
+  const [commentaryError, setCommentaryError] = useState<string | null>(null);
   const [status, setStatus] = useState<ConnectionStatus>("loading");
   const [error, setError] = useState<string | null>(null);
   const [loadToken, setLoadToken] = useState(0);
@@ -65,6 +91,9 @@ export function useLiveMatch(matchId: string): LiveMatchState {
     setChatMessages([]);
     setChatError(null);
     setChatStatus("loading");
+    setCommentary([]);
+    setCommentaryError(null);
+    setCommentaryStatus("loading");
     setError(null);
     setStatus("loading");
 
@@ -153,6 +182,27 @@ export function useLiveMatch(matchId: string): LiveMatchState {
           return;
         }
 
+        if (
+          message.type === "commentary" &&
+          typeof message.commentary === "object" &&
+          message.commentary !== null
+        ) {
+          const entry = message.commentary as Partial<CommentaryEntry>;
+          if (
+            typeof entry.id === "number" &&
+            typeof entry.matchId === "string" &&
+            typeof entry.loop === "number" &&
+            typeof entry.innings === "number" &&
+            typeof entry.over === "number" &&
+            typeof entry.ball === "number" &&
+            typeof entry.text === "string" &&
+            typeof entry.createdAt === "string"
+          ) {
+            setCommentary((previous) => upsertCommentary(previous, entry as CommentaryEntry));
+          }
+          return;
+        }
+
         if (message.type !== "ball" || typeof message.seq !== "number") {
           return;
         }
@@ -231,8 +281,38 @@ export function useLiveMatch(matchId: string): LiveMatchState {
       }
     }
 
+    async function loadCommentary(): Promise<void> {
+      try {
+        const response = await fetch(`/api/matches/${encodeURIComponent(matchId)}/commentary`);
+        if (!response.ok) {
+          throw new Error(
+            response.status === 404 ? "Match not found" : "Could not load commentary"
+          );
+        }
+        const data = (await response.json()) as { commentary?: CommentaryEntry[] };
+        if (cancelled) {
+          return;
+        }
+        setCommentary(
+          Array.isArray(data.commentary)
+            ? data.commentary.slice(-MAX_COMMENTARY_ENTRIES)
+            : []
+        );
+        setCommentaryStatus("ready");
+      } catch (caught) {
+        if (cancelled) {
+          return;
+        }
+        setCommentaryError(
+          caught instanceof Error ? caught.message : "Could not load commentary"
+        );
+        setCommentaryStatus("error");
+      }
+    }
+
     void load();
     void loadChat();
+    void loadCommentary();
 
     return () => {
       cancelled = true;
@@ -256,6 +336,9 @@ export function useLiveMatch(matchId: string): LiveMatchState {
     chatMessages,
     chatStatus,
     chatError,
+    commentary,
+    commentaryStatus,
+    commentaryError,
     status,
     error,
     reload,

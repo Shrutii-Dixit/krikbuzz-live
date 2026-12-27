@@ -37,6 +37,7 @@ vi.mock("../src/matches/simulator", () => ({
 
 import { attachWebSocket, type WsHub } from "../src/ws/hub";
 import { notifyChatMessage } from "../src/chat/events";
+import { notifyCommentary } from "../src/commentary/events";
 import type { Ball } from "../src/matches/ball";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -199,6 +200,34 @@ describe("WebSocket hub", () => {
       leaderboard: [{ rank: 1, userId: 2, name: "Asha", score: 13, predictions: 2, scored: 2 }]
     });
     expect(queryMock.mock.calls[0][1]).toEqual(["demo"]);
+    ws.close();
+  });
+
+  it("broadcasts commentary updates without changing ball messages", async () => {
+    const base = await startServer();
+    const ws = await connect(`${base}/ws?matchId=demo`);
+    const messages: Array<{ type: string; [key: string]: unknown }> = [];
+    ws.on("message", (data) => messages.push(JSON.parse(data.toString())));
+
+    await sleep(30);
+    const entry = {
+      id: 9,
+      matchId: "demo",
+      loop: 1,
+      innings: 1,
+      over: 1,
+      ball: 6,
+      text: "Over 1: 12 runs.",
+      createdAt: "2026-12-27T10:00:00.000Z"
+    };
+    notifyCommentary(entry);
+    await waitFor(() => messages.length === 1);
+
+    expect(messages[0]).toEqual({ type: "commentary", matchId: "demo", commentary: entry });
+
+    emitBall(40);
+    await waitFor(() => messages.length === 2);
+    expect(messages[1]).toMatchObject({ type: "ball", seq: 40 });
     ws.close();
   });
 

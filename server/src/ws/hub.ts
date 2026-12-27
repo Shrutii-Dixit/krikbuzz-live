@@ -7,6 +7,7 @@ import { BALL_COLUMNS, toBall, type Ball, type BallRow } from "../matches/ball";
 import { getLeaderboard } from "../matches/predictions";
 import { onBall, onLeaderboard } from "../matches/simulator";
 import { onChatMessage } from "../chat/events";
+import { onCommentary } from "../commentary/events";
 
 const HEARTBEAT_MS = 30_000;
 // A socket with more than this much unsent data is treated as slow and dropped.
@@ -165,6 +166,18 @@ export function attachWebSocket(server: Server): WsHub {
       broadcastMessage(message.matchId, JSON.stringify({ type: "chat", message }));
     }
   });
+  const unsubscribeCommentary = onCommentary((entry) => {
+    if (!closing) {
+      broadcastMessage(
+        entry.matchId,
+        JSON.stringify({
+          type: "commentary",
+          matchId: entry.matchId,
+          commentary: entry
+        })
+      );
+    }
+  });
   const unsubscribeLeaderboard = onLeaderboard((matchId) => {
     void getLeaderboard(matchId)
       .then((leaderboard) => {
@@ -314,6 +327,7 @@ export function attachWebSocket(server: Server): WsHub {
       clearInterval(heartbeat);
       unsubscribe();
       unsubscribeChat();
+      unsubscribeCommentary();
       unsubscribeLeaderboard();
       server.off("upgrade", onUpgrade);
       for (const client of [...allClients]) {

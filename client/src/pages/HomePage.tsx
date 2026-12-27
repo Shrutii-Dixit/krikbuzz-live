@@ -1,6 +1,8 @@
+import { AskPanel } from "../components/AskPanel";
 import { AuthPanel } from "../components/AuthPanel";
 import { BallFeed } from "../components/BallFeed";
 import { ChatPanel } from "../components/ChatPanel";
+import { CommentaryFeed } from "../components/CommentaryFeed";
 import { ConnectionBadge } from "../components/ConnectionBadge";
 import { Leaderboard } from "../components/Leaderboard";
 import { PredictionsPanel } from "../components/PredictionsPanel";
@@ -56,6 +58,9 @@ export default function HomePage() {
     chatMessages,
     chatStatus,
     chatError,
+    commentary,
+    commentaryStatus,
+    commentaryError,
     status,
     error,
     reload,
@@ -97,6 +102,17 @@ export default function HomePage() {
               matchId="demo"
               target={target}
               currentLoop={match.loop}
+              token={auth?.token ?? null}
+              onUnauthorized={logout}
+            />
+            <CommentaryFeed
+              entries={commentary}
+              status={commentaryStatus}
+              error={commentaryError}
+              onRetry={reload}
+            />
+            <AskPanel
+              matchId="demo"
               token={auth?.token ?? null}
               onUnauthorized={logout}
             />
