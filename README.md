@@ -291,9 +291,9 @@ The current design is a single process, which is a demo setup and will not hold 
 
 ## AI usage log (honest)
 
-- **OpenCode with DeepSeek** wrote the application code, tests, and most of the documentation across the phases (server, client, simulator, WebSocket hub, AI integration, PWA, and submission fixes).
+- **OpenCode with DeepSeek** helped with the application code, tests, and some of the documentation across the phases (server, client, simulator, WebSocket hub, AI integration, PWA, and submission fixes).
 - **Claude** helped with planning, architecture/design discussions and debugging. It did not replace the coding workflow; final decisions and verification were by the owner.
 - **Groq** is the runtime LLM provider inside the app for over commentary, Ask question classification and chat moderation (model names come from `GROQ_MODELS`); it is not used to write the repository code.
-- **Human owner** set the requirements, ran deploys and the live 50-client load test, and owns final review and submission.
+- **Human owner** set the requirements, wrote some codes, ran deploys and the live 50-client load test, and owns final review and submission.
 
 No secrets, API keys, or `.env` contents were given to any assistant or committed to the repository.
