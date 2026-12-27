@@ -39,6 +39,7 @@ import { attachWebSocket, type WsHub } from "../src/ws/hub";
 import { notifyChatMessage } from "../src/chat/events";
 import { notifyCommentary } from "../src/commentary/events";
 import type { Ball } from "../src/matches/ball";
+import type { IdleController } from "../src/runtime/idle";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -113,11 +114,11 @@ describe("WebSocket hub", () => {
   let server: Server | null = null;
   let hub: WsHub | null = null;
 
-  async function startServer(): Promise<string> {
+  async function startServer(idle?: IdleController): Promise<string> {
     server = createServer((_request, response) => {
       response.end("ok");
     });
-    hub = attachWebSocket(server);
+    hub = attachWebSocket(server, idle ? { idle } : {});
     await new Promise<void>((resolve) => server!.listen(0, resolve));
     const { port } = server.address() as AddressInfo;
     return `ws://127.0.0.1:${port}`;
@@ -173,6 +174,29 @@ describe("WebSocket hub", () => {
     ws.close();
   });
 
+  it("notifies the idle controller when watchers join and leave", async () => {
+    const watcherJoined = vi.fn();
+    const watcherLeft = vi.fn();
+    const idle = {
+      beginRequest: vi.fn(),
+      endRequest: vi.fn(),
+      watcherJoined,
+      watcherLeft,
+      isPaused: vi.fn(() => false),
+      watcherCount: vi.fn(() => 0),
+      flush: vi.fn(async () => undefined),
+      dispose: vi.fn()
+    } satisfies IdleController;
+    const base = await startServer(idle);
+
+    const ws = await connect(`${base}/ws?matchId=demo`);
+    expect(watcherJoined).toHaveBeenCalledTimes(1);
+
+    ws.close();
+    await waitFor(() => watcherLeft.mock.calls.length === 1);
+    expect(watcherLeft).toHaveBeenCalledTimes(1);
+  });
+
   it("tracks how many WebSocket clients are watching each match", async () => {
     const base = await startServer();
     expect(hub?.watcherCount("demo")).toBe(0);
@@ -198,6 +222,13 @@ describe("WebSocket hub", () => {
     expect(messages.map((message) => message.seq)).toEqual([21]);
     expect(queryMock).not.toHaveBeenCalled();
     ws.close();
+  });
+
+  it("does not query Postgres for leaderboard updates when nobody is watching", async () => {
+    await startServer();
+    emitLeaderboard("demo");
+    await sleep(20);
+    expect(queryMock).not.toHaveBeenCalled();
   });
 
   it("broadcasts leaderboard updates to connected clients", async () => {

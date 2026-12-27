@@ -375,3 +375,25 @@ Status: done locally; commit/push left to the owner.
 - `npm run build` passed (client `tsc -b && vite build` with PWA assets, server `tsc -p tsconfig.json`).
 - `npm test` passed: 123 tests in 15 files.
 - No server was left running.
+
+## Submission fixes: Neon idle pause and docs
+
+Status: done locally; commit/push and deploy left to the owner.
+
+### Done
+- Added `server/src/runtime/idle.ts` (5-minute idle controller):
+  - Tracks connected WebSocket watchers and in-flight non-health API requests (`/api/health` excluded).
+  - After 5 minutes with none, pauses the simulator, releases the lease, waits for commentary background work from the last ball, and closes the Postgres pool. No timers, lease updates or DB queries run while paused.
+  - Wakes immediately on the next WebSocket client or API request.
+- Refactored `server/src/matches/simulator.ts` to expose `createSimulator()` with `pause()`, `resume()`, `stop()`, `isPaused()` and `isRunning()` (while keeping `startSimulator()` compatible). Pause clears timers, waits for in-flight lease/ball queries, and releases the lease; resume reacquires the lease immediately (including the same holder's own reacquire). The simulator still loops from stored state with no contract changes.
+- Wired idle control in `server/src/index.ts` and `server/src/app.ts` (app factory `createApp(idle)`; default `app` unchanged for tests). `/api/health` stays before the activity middleware and never touches DB or wakes the simulator.
+- `server/src/ws/hub.ts` notifies the idle controller when a valid WebSocket client joins or leaves.
+- Added `ARCHITECTURE.md` at repo root: diagram, data model, all data flows, AI/idle designs, trade-offs and limits.
+- Updated `README.md`: feature status, live architecture/idle pause, Windows/PowerShell setup, `.env.example` reference, test logins (`demo-fan@krikbuzz.test`, `demo-admin@krikbuzz.test`, password placeholders), idle-pause trade-off, updated test count, and an honest AI usage log (OpenCode with DeepSeek wrote code; Claude helped plan and debug).
+- Added tests in `server/test/idle.test.ts` and `server/test/ws.test.ts`: exact 5-minute pause, request and WebSocket wake behavior, in-flight request hold, health not calling idle/DB or waking a paused runtime, match API resume, simulator pause/resume/stop with no lease renewal or queries while paused, WS watcher join/leave notifications, and no leaderboard DB query when nobody is watching.
+- No `.env` file was read. No commit/push was done.
+
+### Verified locally
+- `npm run build` passed (client with PWA assets + server).
+- `npm test` passed: 132 tests in 16 files.
+- No server was left running.

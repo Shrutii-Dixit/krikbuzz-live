@@ -4,7 +4,8 @@ A real-time, mobile-first cricket match centre with AI: live scoreboard, ball-by
 
 **Live demo:** https://krikbuzz-live-6g30.onrender.com  
 **Demo match id:** `demo`
-> **Status:** Phase 8 final check done. Checked boxes are features that work in the code, tests and (where applicable) were verified on the live link on 27 December 2026.
+
+> **Status:** Submission check done on 27 December 2026. Checked boxes are features that work in the code, tests and (where applicable) were verified on the live link. See [ARCHITECTURE.md](ARCHITECTURE.md) for the detailed design, data model, data flows, trade-offs and limits.
 
 ## Test logins
 
@@ -16,11 +17,12 @@ A real-time, mobile-first cricket match centre with AI: live scoreboard, ball-by
 
 
 ## Contents
-- [Features](#features)
+- [Feature status](#feature-status)
 - [Architecture](#architecture)
 - [Tech stack](#tech-stack)
 - [Getting started](#getting-started)
-- [Environment variables](#environment-variables)
+- [Test logins](#test-logins)
+- [Environment variables (`.env.example` reference)](#environment-variables-envexample-reference)
 - [API reference](#api-reference)
 - [WebSocket protocol](#websocket-protocol)
 - [Game rules](#game-rules)
@@ -33,7 +35,9 @@ A real-time, mobile-first cricket match centre with AI: live scoreboard, ball-by
 - [Scaling to 100,000 fans](#scaling-to-100000-fans)
 - [AI tools used](#ai-tools-used)
 
-## Features
+## Feature status
+
+Checked on 27 December 2026 against the code, local tests and the live link.
 
 ### Mandatory
 - [x] Sign up and log in, with `fan` and `admin` roles enforced on the server
@@ -44,6 +48,7 @@ A real-time, mobile-first cricket match centre with AI: live scoreboard, ball-by
 - [x] Grounded AI over commentary (template line at once; AI line when quota allows)
 - [x] "Ask the match", answered only from stored data
 - [x] Responsive, accessible UI with loading, empty and error states
+- [x] Neon free-tier idle pause (simulator, lease renewal and DB queries pause after 5 idle minutes; `/api/health` never touches DB or wakes it)
 
 ### Extra
 - [ ] AI innings summary with 3 highlights (not built; optional and cut from the final scope)
@@ -66,11 +71,12 @@ flowchart LR
   AI --> DB
 ```
 
-The API, WebSocket hub, simulator and built frontend run in one Node process, behind one URL:
+The API, WebSocket hub, simulator and built frontend run in one Node process, behind one URL. Full details are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
-- `server/src/index.ts` starts the server, applies the schema, attaches the WebSocket hub and starts the simulator if `SIM_ENABLED=true`.
+- `server/src/index.ts` starts the server, applies the schema, attaches the WebSocket hub and idle controller, and starts the simulator if `SIM_ENABLED=true`.
 - `server/src/matches/simulator.ts` bowls one deterministic ball every 2.5 s, commits it to Postgres first and then calls listeners. It holds a short database lease in `simulator_locks` so only one instance writes balls during a Render deploy overlap.
 - `server/src/ws/hub.ts` fans out balls, chat, commentary and leaderboard updates. On reconnect with `since`, it buffers live balls, replays stored balls from Postgres, flushes the buffer without duplicates, then goes live.
+- `server/src/runtime/idle.ts` pauses the simulator, lease renewal and all database queries after 5 minutes with no WebSocket client and no API request. It releases the lease, drains background commentary work started by the last ball, and closes the Postgres pool so Neon can suspend. The next WebSocket client or match/API request resumes immediately; `/api/health` never touches the database or wakes the simulator. Match state and all contract endpoints stay unchanged.
 - `client/src/` is the React/Vite/Tailwind app. Production Express serves `client/dist`, including the generated PWA manifest and service worker.
 
 ## Tech stack
@@ -99,6 +105,10 @@ npm test
 npm start               # production build on http://localhost:3000
 ```
 
+On Windows PowerShell, copy the example env with `Copy-Item .env.example .env`. The repository contains only `.env.example`, never `.env`; fill the real values in your local `.env` or Render environment variables.
+
+The server applies `schema.sql` on startup, seeds the admin from `ADMIN_EMAIL`/`ADMIN_PASSWORD` when both are set, and creates the `demo` match if missing.
+
 For development with hot reload: `npm run dev` (server on `:3000`, Vite on `:5173` with `/api` and `/ws` proxied to the server).
 
 | Command | What it does |
@@ -111,7 +121,21 @@ For development with hot reload: `npm run dev` (server on `:3000`, Vite on `:517
 
 For local checks against the shared production database, set `SIM_ENABLED=false` in `.env`; the timer stops, while admin `POST /simulate` still works.
 
-## Environment variables
+## Test logins
+
+Use these accounts for manual/automated checks. Passwords below are **placeholders**: replace them in the submitted copy with the real demo passwords, and never commit real passwords or `.env` to git.
+
+| Role | Email | Password |
+|---|---|---|
+| Fan | `demo-fan@krikbuzz.test` | `demo-fan@krikbuzz` |
+| Admin | `demo-admin@krikbuzz.test` | `demo-admin@krikbuzz` |
+
+- **Fan login:** create `demo-fan@krikbuzz.test` once through signup (`POST /api/auth/signup` or the UI) with the fan password you chose. Signup always creates a `fan`.
+- **Admin login:** set `ADMIN_EMAIL=demo-admin@krikbuzz.test` and `ADMIN_PASSWORD=<your admin demo password>` in the server environment. Startup seeds/upserts this account as `admin`.
+
+## Environment variables (`.env.example` reference)
+
+Copy `.env.example` to `.env` and fill the values; never commit `.env`. The example file lists exactly these variables:
 
 | Name | Purpose |
 |---|---|
@@ -124,7 +148,16 @@ For local checks against the shared production database, set `SIM_ENABLED=false`
 | `PORT` | Server port (default `3000`) |
 | `SIM_ENABLED` | `true` (default) runs the ball timer; `false` disables only the timer |
 
-Never commit `.env`; only `.env.example` is in the repository.
+The idle pause timeout is fixed in code at 5 minutes (`IDLE_PAUSE_AFTER_MS` in `server/src/runtime/idle.ts`); there is no extra env variable for it. Never commit `.env`; only `.env.example` is in the repository.
+
+## Idle pause for Neon free tier
+
+Neon free tier allows 100 CU-hours per month and the live demo must stay available until 31 January. The runtime therefore pauses itself after **5 minutes with no WebSocket client and no API request**:
+
+- The simulator timer stops, lease renewal stops, the `simulator_locks` lease is released, any commentary work started by the last ball is allowed to finish, and the Postgres pool is closed. No database queries run while paused.
+- The next WebSocket client or match/API request wakes it immediately: the simulator reacquires the lease and connects lazily to Postgres. Any non-health API request counts as activity.
+- `GET /api/health` returns `{"status":"ok"}` without touching the database or waking the simulator.
+- The match keeps looping from stored state after resume; all contract endpoints and response shapes are unchanged.
 
 ## API reference
 
@@ -208,7 +241,8 @@ Connect to `/ws?matchId=demo&since=<seq>` (use `wss://` on HTTPS).
 - **One demo match:** only the `demo` match is seeded; there is no match creation UI or admin UI for `/simulate` (API only).
 - **Offline PWA is scorecard-only:** the service worker caches the last match/leaderboard/chat/commentary responses and `localStorage` saves the last scorecard; live updates and actions still need a network connection.
 - **Not built:** AI innings summary with 3 highlights and voice "Ask the match" (both optional/extra and cut).
-- **Render free tier sleeps** after 15 minutes without inbound traffic, so the first request may be slow until it wakes; an uptime monitor hitting `/api/health` helps.
+- **Render free tier sleeps** after 15 minutes without inbound traffic, so the first request may be slow until it wakes; an uptime monitor hitting `/api/health` helps and does not wake the simulator or database.
+- **Idle pause trade-off:** after 5 minutes without WebSocket clients or API traffic, the simulator and DB connections pause to protect Neon's 100 CU-hours/month. The first request after that may wait briefly while the simulator lease and Neon connection restart.
 
 ## Security
 
@@ -228,7 +262,7 @@ npm test
 node scripts/loadtest.mjs https://krikbuzz-live-6g30.onrender.com
 ```
 
-Current suite: **123 tests in 15 files** (Vitest + supertest), covering health contract, auth/roles, scoring/scorecard, predictions/scoring/leaderboard, WebSocket replay/buffering/dedupe/broadcast/chat/commentary/watcher count, chat validation/rate limit/moderation, Groq retry/cooldown/reasoning settings, commentary grounding/cache/throttle/watcher gating, Ask classification/refusals/cache/last-completed-over/rate limit, and client live-score/match-stats/effects-layout/presentation logic.
+Current suite: **132 tests in 16 files** (Vitest + supertest), covering health contract, auth/roles, scoring/scorecard, predictions/scoring/leaderboard, WebSocket replay/buffering/dedupe/broadcast/chat/commentary/watcher count, chat validation/rate limit/moderation, Groq retry/cooldown/reasoning settings, commentary grounding/cache/throttle/watcher gating, Ask classification/refusals/cache/last-completed-over/rate limit, idle pause/resume and simulator lease pausing, and client live-score/match-stats/effects-layout/presentation logic.
 
 **Live load test result (owner run on the live link):** 50 WebSocket clients, max delivery delay **628 ms** (under the 1 s target), **0 missing** balls and **0 duplicates**. One earlier run failed with max delay **1576 ms**; its cause was not confirmed. The script checks delivery delay, fan-out spread, missing/duplicate seqs versus REST, and reconnect replay.
 
@@ -255,7 +289,11 @@ The current design is a single process, which is a demo setup and will not hold 
 | Chat/Ask rate limits and caches are process-local | Shared Redis/store-backed limits, cache and cooldowns |
 | Chat fan-out grows very fast | Batching, slow mode and sampling |
 
-## AI tools used
+## AI usage log (honest)
 
-- AI coding assistants used during the build (for planning, code, documentation and debugging; see git history for the phase-by-phase work)
-- **Groq** for AI features inside the app (commentary, Ask classification, chat moderation)
+- **OpenCode with DeepSeek** wrote the application code, tests, and most of the documentation across the phases (server, client, simulator, WebSocket hub, AI integration, PWA, and submission fixes).
+- **Claude** helped with planning, architecture/design discussions and debugging. It did not replace the coding workflow; final decisions and verification were by the owner.
+- **Groq** is the runtime LLM provider inside the app for over commentary, Ask question classification and chat moderation (model names come from `GROQ_MODELS`); it is not used to write the repository code.
+- **Human owner** set the requirements, ran deploys and the live 50-client load test, and owns final review and submission.
+
+No secrets, API keys, or `.env` contents were given to any assistant or committed to the repository.

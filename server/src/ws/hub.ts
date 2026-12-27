@@ -8,6 +8,7 @@ import { getLeaderboard } from "../matches/predictions";
 import { onBall, onLeaderboard } from "../matches/simulator";
 import { onChatMessage } from "../chat/events";
 import { onCommentary } from "../commentary/events";
+import type { IdleController } from "../runtime/idle";
 
 const HEARTBEAT_MS = 30_000;
 // A socket with more than this much unsent data is treated as slow and dropped.
@@ -64,14 +65,20 @@ export interface WsHub {
   close: () => Promise<void>;
 }
 
-export function attachWebSocket(server: Server): WsHub {
+export interface WsHubOptions {
+  idle?: IdleController;
+}
+
+export function attachWebSocket(server: Server, options: WsHubOptions = {}): WsHub {
   const wss = new WebSocketServer({ noServer: true });
   const byMatch = new Map<string, Set<ClientConnection>>();
   const allClients = new Set<ClientConnection>();
   let closing = false;
 
   function removeClient(client: ClientConnection): void {
-    allClients.delete(client);
+    if (!allClients.delete(client)) {
+      return;
+    }
     const group = byMatch.get(client.matchId);
     if (group) {
       group.delete(client);
@@ -79,6 +86,7 @@ export function attachWebSocket(server: Server): WsHub {
         byMatch.delete(client.matchId);
       }
     }
+    options.idle?.watcherLeft();
   }
 
   function dropClient(client: ClientConnection): void {
@@ -181,6 +189,10 @@ export function attachWebSocket(server: Server): WsHub {
     }
   });
   const unsubscribeLeaderboard = onLeaderboard((matchId) => {
+    // No need to query Postgres if nobody is connected to receive the update.
+    if ((byMatch.get(matchId)?.size ?? 0) === 0) {
+      return;
+    }
     void getLeaderboard(matchId)
       .then((leaderboard) => {
         if (!closing) {
@@ -227,6 +239,8 @@ export function attachWebSocket(server: Server): WsHub {
       byMatch.set(client.matchId, group);
     }
     group.add(client);
+    // Any connected WebSocket client keeps the simulator and database awake.
+    options.idle?.watcherJoined();
 
     ws.on("pong", () => {
       client.isAlive = true;

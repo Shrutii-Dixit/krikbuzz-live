@@ -286,14 +286,29 @@ async function bowlOnce(matchId: string): Promise<Ball | null> {
 
 const LOCK_RETRY_MS = 3000;
 
-// Starts the looping simulator only while this instance holds the database lease.
+export interface SimulatorHandle {
+  pause: () => Promise<void>;
+  resume: () => Promise<void>;
+  stop: () => Promise<void>;
+  isPaused: () => boolean;
+  isRunning: () => boolean;
+}
+
+// Runs the looping simulator only while this instance holds the database lease.
 // A table lease works through Neon's pooled connections; a dead instance's lease expires.
-export async function startSimulator(matchId = "demo", intervalMs = 2500): Promise<() => Promise<void>> {
+// pause() stops timers, waits for any in-flight query, and releases the lease so an
+// idle server sends no database traffic; resume() acquires the lease again immediately.
+export async function createSimulator(
+  matchId = "demo",
+  intervalMs = 2500
+): Promise<SimulatorHandle> {
   let stopped = false;
+  let paused = false;
   let hasLease = false;
   let activeTimer: NodeJS.Timeout | null = null;
   let retryTimer: NodeJS.Timeout | null = null;
-  let acquireInFlight = false;
+  let acquireInFlight: Promise<void> | null = null;
+  let tickInFlight: Promise<void> | null = null;
   let waitingLogged = false;
   let lastLockErrorAt = 0;
 
@@ -307,13 +322,27 @@ export async function startSimulator(matchId = "demo", intervalMs = 2500): Promi
     }
   };
 
+  const clearRetry = (): void => {
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  };
+
+  const clearTimers = (): void => {
+    clearLoop();
+    clearRetry();
+  };
+
   const scheduleRetry = (delay = LOCK_RETRY_MS): void => {
-    if (stopped || retryTimer) {
+    if (stopped || paused || retryTimer) {
       return;
     }
     retryTimer = setTimeout(() => {
       retryTimer = null;
-      void acquireLease();
+      if (!stopped && !paused) {
+        void acquireLease();
+      }
     }, delay);
   };
 
@@ -331,7 +360,7 @@ export async function startSimulator(matchId = "demo", intervalMs = 2500): Promi
     hasLease = false;
     waitingLogged = false;
     clearLoop();
-    if (!stopped) {
+    if (!stopped && !paused) {
       console.warn("Simulator lease lost; retrying");
       scheduleRetry(1000);
     }
@@ -350,15 +379,26 @@ export async function startSimulator(matchId = "demo", intervalMs = 2500): Promi
         loseLease();
         return false;
       }
-      return true;
+      return !stopped && !paused;
     } catch {
       loseLease();
       return false;
     }
   };
 
+  const scheduleTick = (delay: number): void => {
+    if (stopped || paused || !hasLease || activeTimer) {
+      return;
+    }
+    // Keep starts close to every 2.5s even if a query takes a little time.
+    activeTimer = setTimeout(() => {
+      activeTimer = null;
+      runTick();
+    }, Math.max(0, delay));
+  };
+
   const tick = async (): Promise<void> => {
-    if (stopped || !hasLease) {
+    if (stopped || paused || !hasLease) {
       return;
     }
     const startedAt = Date.now();
@@ -367,77 +407,152 @@ export async function startSimulator(matchId = "demo", intervalMs = 2500): Promi
       if (!(await renewLease())) {
         return;
       }
+      // The idle pause may have started while the lease renewal was in flight.
+      if (stopped || paused || !hasLease) {
+        return;
+      }
       await bowlBall(matchId);
     } catch (error) {
       console.error(`Simulator error: ${error instanceof Error ? error.message : String(error)}`);
     }
-    if (stopped || !hasLease) {
+    if (stopped || paused || !hasLease) {
       return;
     }
-    // Keep starts close to every 2.5s even if a query takes a little time.
-    activeTimer = setTimeout(() => void tick(), Math.max(0, intervalMs - (Date.now() - startedAt)));
+    scheduleTick(Math.max(0, intervalMs - (Date.now() - startedAt)));
+  };
+
+  const runTick = (): void => {
+    if (stopped || paused || !hasLease || tickInFlight) {
+      return;
+    }
+    let tracked: Promise<void>;
+    tracked = tick()
+      .catch((error: unknown) => {
+        console.error(
+          `Simulator tick failed: ${error instanceof Error ? error.message : String(error)}`
+        );
+      })
+      .finally(() => {
+        if (tickInFlight === tracked) {
+          tickInFlight = null;
+        }
+      });
+    tickInFlight = tracked;
   };
 
   const acquireLease = async (): Promise<void> => {
-    if (stopped || hasLease || acquireInFlight) {
+    if (stopped || paused || hasLease || acquireInFlight) {
       return;
     }
-    acquireInFlight = true;
+    const attempt = (async () => {
+      try {
+        const result = await query(
+          `INSERT INTO simulator_locks (match_id, holder, expires_at)
+           VALUES ($1, $2, NOW() + ($3 * INTERVAL '1 millisecond'))
+           ON CONFLICT (match_id) DO UPDATE
+             SET holder = EXCLUDED.holder, expires_at = EXCLUDED.expires_at
+           WHERE simulator_locks.expires_at <= NOW()
+              OR simulator_locks.holder = EXCLUDED.holder
+           RETURNING holder`,
+          [matchId, holder, leaseTtlMs]
+        );
+
+        if (result.rowCount === 0) {
+          if (!waitingLogged) {
+            console.log("Simulator waiting for another instance to release the lease");
+            waitingLogged = true;
+          }
+          scheduleRetry();
+          return;
+        }
+
+        if (stopped || paused) {
+          // The pause/shutdown began while the lease query was in flight.
+          await releaseLease().catch(() => undefined);
+          return;
+        }
+
+        hasLease = true;
+        waitingLogged = false;
+        console.log(`Simulator active for ${matchId} (lease acquired)`);
+        scheduleTick(0);
+      } catch (error) {
+        if (!stopped && !paused) {
+          const now = Date.now();
+          if (now - lastLockErrorAt > 15000) {
+            lastLockErrorAt = now;
+            console.error(
+              `Simulator lease attempt failed: ${error instanceof Error ? error.message : String(error)}`
+            );
+          }
+          scheduleRetry();
+        }
+      }
+    })();
+    acquireInFlight = attempt;
     try {
-      const result = await query(
-        `INSERT INTO simulator_locks (match_id, holder, expires_at)
-         VALUES ($1, $2, NOW() + ($3 * INTERVAL '1 millisecond'))
-         ON CONFLICT (match_id) DO UPDATE
-           SET holder = EXCLUDED.holder, expires_at = EXCLUDED.expires_at
-         WHERE simulator_locks.expires_at <= NOW()
-         RETURNING holder`,
-        [matchId, holder, leaseTtlMs]
-      );
-
-      if (result.rowCount === 0) {
-        if (!waitingLogged) {
-          console.log("Simulator waiting for another instance to release the lease");
-          waitingLogged = true;
-        }
-        scheduleRetry();
-        return;
-      }
-
-      if (stopped) {
-        await releaseLease().catch(() => undefined);
-        return;
-      }
-
-      hasLease = true;
-      waitingLogged = false;
-      console.log(`Simulator active for ${matchId} (lease acquired)`);
-      activeTimer = setTimeout(() => void tick(), 0);
-    } catch (error) {
-      if (!stopped) {
-        const now = Date.now();
-        if (now - lastLockErrorAt > 15000) {
-          lastLockErrorAt = now;
-          console.error(
-            `Simulator lease attempt failed: ${error instanceof Error ? error.message : String(error)}`
-          );
-        }
-        scheduleRetry();
-      }
+      await attempt;
     } finally {
-      acquireInFlight = false;
+      if (acquireInFlight === attempt) {
+        acquireInFlight = null;
+      }
+    }
+  };
+
+  const deactivate = async (): Promise<void> => {
+    clearTimers();
+    const hadLease = hasLease;
+    hasLease = false;
+    if (acquireInFlight) {
+      await acquireInFlight.catch(() => undefined);
+    }
+    if (tickInFlight) {
+      await tickInFlight.catch(() => undefined);
+    }
+    if (hadLease) {
+      await releaseLease().catch(() => undefined);
     }
   };
 
   await acquireLease();
 
-  return async () => {
-    stopped = true;
-    clearLoop();
-    if (retryTimer) {
-      clearTimeout(retryTimer);
-      retryTimer = null;
+  return {
+    async pause() {
+      if (stopped || paused) {
+        return;
+      }
+      paused = true;
+      await deactivate();
+    },
+    async resume() {
+      if (stopped || !paused) {
+        return;
+      }
+      paused = false;
+      await acquireLease();
+    },
+    async stop() {
+      if (stopped) {
+        return;
+      }
+      stopped = true;
+      paused = true;
+      await deactivate();
+    },
+    isPaused() {
+      return paused;
+    },
+    isRunning() {
+      return !stopped && !paused && hasLease;
     }
-    hasLease = false;
-    await releaseLease().catch(() => undefined);
   };
+}
+
+// Backwards-compatible helper: starts the simulator and returns its stop function.
+export async function startSimulator(
+  matchId = "demo",
+  intervalMs = 2500
+): Promise<() => Promise<void>> {
+  const simulator = await createSimulator(matchId, intervalMs);
+  return () => simulator.stop();
 }
