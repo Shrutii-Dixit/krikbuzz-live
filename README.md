@@ -4,6 +4,8 @@ A real-time, mobile-first cricket match centre with AI: live scoreboard, ball-by
 
 **Live demo:** https://krikbuzz-live-6g30.onrender.com  
 **Demo match id:** `demo`
+> **Status:** Phase 8 final check done. Checked boxes are features that work in the code, tests and (where applicable) were verified on the live link on 27 December 2026.
+
 ## Test logins
 
 | Role | Email | Password |
@@ -11,7 +13,7 @@ A real-time, mobile-first cricket match centre with AI: live scoreboard, ball-by
 | Fan | demo-fan@krikbuzz.test | demo-fan@krikbuzz |
 | Admin | demo-admin@krikbuzz.test | demo-admin@krikbuzz |
 
-> **Status:** Phase 8 final check done. Checked boxes are features that work in the code, tests and (where applicable) were verified on the live link on 27 December 2026.
+
 
 ## Contents
 - [Features](#features)
