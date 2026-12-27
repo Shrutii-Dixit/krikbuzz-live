@@ -3,13 +3,14 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import WebSocket from "ws";
 
-const { queryMock, ballListeners } = vi.hoisted(() => {
+const { queryMock, ballListeners, leaderboardListeners } = vi.hoisted(() => {
   if (!process.env.JWT_SECRET) {
     process.env.JWT_SECRET = "test-secret";
   }
   return {
     queryMock: vi.fn(),
-    ballListeners: new Set<(ball: unknown) => void>()
+    ballListeners: new Set<(ball: unknown) => void>(),
+    leaderboardListeners: new Set<(matchId: string) => void>()
   };
 });
 
@@ -24,6 +25,12 @@ vi.mock("../src/matches/simulator", () => ({
     ballListeners.add(listener);
     return () => {
       ballListeners.delete(listener);
+    };
+  },
+  onLeaderboard: (listener: (matchId: string) => void) => {
+    leaderboardListeners.add(listener);
+    return () => {
+      leaderboardListeners.delete(listener);
     };
   }
 }));
@@ -83,6 +90,12 @@ function emitBall(seq: number): void {
   const ball = makeBall(seq);
   for (const listener of ballListeners) {
     listener(ball);
+  }
+}
+
+function emitLeaderboard(matchId: string): void {
+  for (const listener of leaderboardListeners) {
+    listener(matchId);
   }
 }
 
@@ -162,6 +175,29 @@ describe("WebSocket hub", () => {
 
     expect(messages.map((message) => message.seq)).toEqual([21]);
     expect(queryMock).not.toHaveBeenCalled();
+    ws.close();
+  });
+
+  it("broadcasts leaderboard updates to connected clients", async () => {
+    const base = await startServer();
+    const ws = await connect(`${base}/ws?matchId=demo`);
+    const messages: Array<{ type: string; [key: string]: unknown }> = [];
+    ws.on("message", (data) => messages.push(JSON.parse(data.toString())));
+
+    await sleep(30);
+    queryMock.mockResolvedValueOnce({
+      rows: [{ user_id: 2, name: "Asha", score: 13, predictions: 2, scored: 2 }],
+      rowCount: 1
+    });
+    emitLeaderboard("demo");
+    await waitFor(() => messages.length === 1);
+
+    expect(messages[0]).toEqual({
+      type: "leaderboard",
+      matchId: "demo",
+      leaderboard: [{ rank: 1, userId: 2, name: "Asha", score: 13, predictions: 2, scored: 2 }]
+    });
+    expect(queryMock.mock.calls[0][1]).toEqual(["demo"]);
     ws.close();
   });
 

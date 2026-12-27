@@ -4,7 +4,8 @@ import { WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
 import { query } from "../db/pool";
 import { BALL_COLUMNS, toBall, type Ball, type BallRow } from "../matches/ball";
-import { onBall } from "../matches/simulator";
+import { getLeaderboard } from "../matches/predictions";
+import { onBall, onLeaderboard } from "../matches/simulator";
 
 const HEARTBEAT_MS = 30_000;
 // A socket with more than this much unsent data is treated as slow and dropped.
@@ -130,7 +131,51 @@ export function attachWebSocket(server: Server): WsHub {
     }
   }
 
+  function broadcastMessage(matchId: string, payload: string): void {
+    const group = byMatch.get(matchId);
+    if (!group || group.size === 0) {
+      return;
+    }
+
+    for (const client of [...group]) {
+      if (client.ws.readyState !== WebSocket.OPEN) {
+        removeClient(client);
+        continue;
+      }
+      if (client.ws.bufferedAmount > MAX_BUFFERED_BYTES) {
+        dropClient(client);
+        continue;
+      }
+      try {
+        client.ws.send(payload, (error) => {
+          if (error) {
+            dropClient(client);
+          }
+        });
+      } catch {
+        dropClient(client);
+      }
+    }
+  }
+
   const unsubscribe = onBall(broadcastBall);
+  const unsubscribeLeaderboard = onLeaderboard((matchId) => {
+    void getLeaderboard(matchId)
+      .then((leaderboard) => {
+        if (!closing) {
+          broadcastMessage(
+            matchId,
+            JSON.stringify({ type: "leaderboard", matchId, leaderboard })
+          );
+        }
+      })
+      .catch((error: unknown) => {
+        console.error(
+          "Leaderboard broadcast failed:",
+          error instanceof Error ? error.message : error
+        );
+      });
+  });
 
   wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
     if (closing) {
@@ -262,6 +307,7 @@ export function attachWebSocket(server: Server): WsHub {
       closing = true;
       clearInterval(heartbeat);
       unsubscribe();
+      unsubscribeLeaderboard();
       server.off("upgrade", onUpgrade);
       for (const client of [...allClients]) {
         client.ws.terminate();

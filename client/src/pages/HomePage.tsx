@@ -1,7 +1,12 @@
+import { AuthPanel } from "../components/AuthPanel";
 import { BallFeed } from "../components/BallFeed";
 import { ConnectionBadge } from "../components/ConnectionBadge";
+import { Leaderboard } from "../components/Leaderboard";
+import { PredictionsPanel } from "../components/PredictionsPanel";
 import { Scoreboard } from "../components/Scoreboard";
+import { useAuth } from "../hooks/useAuth";
 import { useLiveMatch } from "../hooks/useLiveMatch";
+import type { OpenTarget } from "../lib/types";
 
 function LoadingState() {
   return (
@@ -43,7 +48,16 @@ function ErrorState({ message, onRetry }: { message: string; onRetry: () => void
 }
 
 export default function HomePage() {
-  const { match, balls, status, error, reload } = useLiveMatch("demo");
+  const { match, balls, leaderboard, status, error, reload } = useLiveMatch("demo");
+  const { auth, login, signup, logout } = useAuth();
+
+  const target: OpenTarget | null = match
+    ? match.nextOver ?? {
+        loop: match.loop,
+        innings: (match.openInnings === 2 ? 2 : 1) as 1 | 2,
+        over: match.openOver ?? 1
+      }
+    : null;
 
   return (
     <main className="min-h-screen bg-slate-950 text-white">
@@ -58,6 +72,8 @@ export default function HomePage() {
           <ConnectionBadge status={status} />
         </header>
 
+        <AuthPanel auth={auth} onLogin={login} onSignup={signup} onLogout={logout} />
+
         {status === "loading" ? (
           <LoadingState />
         ) : !match || status === "error" ? (
@@ -65,6 +81,14 @@ export default function HomePage() {
         ) : (
           <>
             <Scoreboard match={match} />
+            <PredictionsPanel
+              matchId="demo"
+              target={target}
+              currentLoop={match.loop}
+              token={auth?.token ?? null}
+              onUnauthorized={logout}
+            />
+            <Leaderboard entries={leaderboard} />
             <BallFeed balls={balls} />
           </>
         )}

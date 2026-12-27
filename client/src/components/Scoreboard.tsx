@@ -2,6 +2,15 @@ import type { MatchState } from "../lib/types";
 
 export function Scoreboard({ match }: { match: MatchState }) {
   const inningsLabel = match.innings === 1 ? "1st innings" : "2nd innings";
+  const target = match.nextOver ?? {
+    loop: match.loop,
+    innings: (match.openInnings === 2 ? 2 : 1) as 1 | 2,
+    over: match.openOver ?? 1
+  };
+  const nextLabel =
+    target.loop > match.loop
+      ? `Next loop · Over ${target.over}`
+      : `${target.innings === 1 ? "1st" : "2nd"} innings · Over ${target.over}`;
 
   return (
     <section
@@ -18,7 +27,7 @@ export function Scoreboard({ match }: { match: MatchState }) {
           </p>
         </div>
         <span className="shrink-0 rounded-full bg-slate-800 px-3 py-1 text-xs font-medium text-slate-300">
-          {match.openOver !== null ? `Open over ${match.openOver}` : "Innings done"}
+          Open: {nextLabel}
         </span>
       </div>
 

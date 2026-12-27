@@ -1,5 +1,7 @@
 export type ExtraType = "wide" | "no_ball" | null;
 
+export type Bucket = "0-5" | "6-10" | "11+";
+
 export interface Ball {
   seq: number;
   matchId: string;
@@ -28,6 +30,12 @@ export interface Score {
   openOver: number | null;
 }
 
+export interface OpenTarget {
+  loop: number;
+  innings: 1 | 2;
+  over: number;
+}
+
 export interface MatchState {
   id: string;
   name: string;
@@ -35,7 +43,48 @@ export interface MatchState {
   innings: number;
   score: Score;
   openOver: number | null;
+  openInnings?: number;
+  nextOver?: OpenTarget | null;
   inningsScores?: Array<{ innings: number } & Score>;
   recentBalls?: Ball[];
   latestSeq?: number;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  userId: number;
+  name: string;
+  score: number;
+  predictions: number;
+  scored: number;
+}
+
+export interface LeaderboardMessage {
+  type: "leaderboard";
+  matchId: string;
+  leaderboard: LeaderboardEntry[];
+}
+
+export interface AuthUser {
+  id: number;
+  email: string;
+  name: string;
+  role: "fan" | "admin";
+}
+
+export interface AuthState {
+  token: string;
+  user: AuthUser;
+}
+
+export interface Prediction {
+  id: number;
+  userId: number;
+  matchId: string;
+  loop: number;
+  innings: number;
+  over: number;
+  bucket: Bucket;
+  score: number | null;
+  createdAt: string;
 }

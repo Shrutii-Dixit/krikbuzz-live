@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { getPool, query } from "../db/pool";
 import { BALL_COLUMNS, toBall, type Ball, type BallRow, type ExtraType } from "./ball";
+import { bucketForRuns, bucketIndex } from "./predictions";
 
 type BallListener = (ball: Ball) => void;
+type LeaderboardListener = (matchId: string) => void;
 const ballListeners = new Set<BallListener>();
+const leaderboardListeners = new Set<LeaderboardListener>();
 
 // The WebSocket hub subscribes here; called only after the ball is committed.
 export function onBall(listener: BallListener): () => void {
@@ -13,12 +16,29 @@ export function onBall(listener: BallListener): () => void {
   };
 }
 
+export function onLeaderboard(listener: LeaderboardListener): () => void {
+  leaderboardListeners.add(listener);
+  return () => {
+    leaderboardListeners.delete(listener);
+  };
+}
+
 function notifyBall(ball: Ball): void {
   for (const listener of ballListeners) {
     try {
       listener(ball);
     } catch (error) {
       console.error("Ball listener error:", error instanceof Error ? error.message : error);
+    }
+  }
+}
+
+function notifyLeaderboard(matchId: string): void {
+  for (const listener of leaderboardListeners) {
+    try {
+      listener(matchId);
+    } catch (error) {
+      console.error("Leaderboard listener error:", error instanceof Error ? error.message : error);
     }
   }
 }
@@ -180,10 +200,49 @@ async function bowlOnce(matchId: string): Promise<Ball | null> {
       ]
     );
 
+    const settledLegal = legal + (outcome.extra === null ? 1 : 0);
+    const settledWickets = wickets + (outcome.wicket ? 1 : 0);
+    const inningsEnded = settledLegal >= MAX_LEGAL_BALLS || settledWickets >= MAX_WICKETS;
+    const overEnded = inningsEnded || (settledLegal > 0 && settledLegal % 6 === 0);
+
+    if (overEnded) {
+      // Score predictions in the same transaction as the ball that ended the over.
+      const runsResult = await client.query<{ runs: number }>(
+        `SELECT COALESCE(SUM(runs), 0)::int AS runs
+         FROM balls
+         WHERE match_id = $1 AND loop = $2 AND innings = $3 AND over_number = $4`,
+        [matchId, loop, innings, over]
+      );
+      const actualBucket = bucketForRuns(Number(runsResult.rows[0]?.runs ?? 0));
+      await client.query(
+        `UPDATE predictions
+         SET score = CASE
+           WHEN bucket = $5 THEN 10
+           WHEN ABS(CASE bucket WHEN '0-5' THEN 0 WHEN '6-10' THEN 1 ELSE 2 END - $6) = 1 THEN 3
+           ELSE 0
+         END
+         WHERE match_id = $1 AND loop = $2 AND innings = $3 AND over_number = $4
+           AND score IS NULL`,
+        [matchId, loop, innings, over, actualBucket, bucketIndex(actualBucket)]
+      );
+
+      if (inningsEnded) {
+        // Predictions for overs that will never be bowled after an early all-out.
+        await client.query(
+          `UPDATE predictions SET score = 0
+           WHERE match_id = $1 AND loop = $2 AND innings = $3 AND score IS NULL`,
+          [matchId, loop, innings]
+        );
+      }
+    }
+
     const ball = toBall(inserted.rows[0]);
     await client.query("COMMIT");
     // Store first, then notify the hub; a ball seen by anyone is always replayable.
     notifyBall(ball);
+    if (overEnded) {
+      notifyLeaderboard(matchId);
+    }
     return ball;
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);

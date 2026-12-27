@@ -2,8 +2,9 @@ import { Router, type NextFunction, type Request, type Response } from "express"
 import { z } from "zod";
 import { getPool, query } from "../db/pool";
 import { requireAdmin, requireAuth } from "../auth/middleware";
-import { BALL_COLUMNS, toBall, type Ball, type BallRow } from "./ball";
-import { computeScore, type Score } from "./score";
+import { BALL_COLUMNS, toBall, type BallRow } from "./ball";
+import { getLeaderboard, toPrediction, type PredictionRow } from "./predictions";
+import { getMatchProgress } from "./score";
 import { bowlBall } from "./simulator";
 
 export const matchesRouter = Router();
@@ -20,13 +21,15 @@ function handle(fn: (request: Request, response: Response) => Promise<void>) {
   };
 }
 
-function inningsComplete(score: Score): boolean {
-  return score.legalBalls >= 120 || score.wickets >= 10;
+function isUniqueViolation(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === "23505";
 }
 
-function scoreInnings(balls: Ball[], innings: number): Score {
-  return computeScore(balls.filter((ball) => ball.innings === innings));
-}
+const predictionSchema = z.object({
+  innings: z.number().int().min(1).max(2),
+  over: z.number().int().min(1).max(20),
+  bucket: z.enum(["0-5", "6-10", "11+"])
+});
 
 matchesRouter.get(
   "/",
@@ -134,40 +137,138 @@ matchesRouter.get(
 
     const { match, balls, recentBalls } = snapshot;
     const latestSeq = recentBalls.length > 0 ? recentBalls[recentBalls.length - 1].seq : 0;
-
-    const firstScore = scoreInnings(balls, 1);
-    const secondScore = scoreInnings(balls, 2);
-
-    let activeInnings = balls.length > 0 ? balls[balls.length - 1].innings : 1;
-    if (activeInnings === 1 && inningsComplete(firstScore)) {
-      activeInnings = 2;
-    }
-
-    const activeScore = activeInnings === 1 ? firstScore : secondScore;
-    const complete = inningsComplete(activeScore);
-    const openOver = complete ? null : activeScore.openOver;
+    const progress = getMatchProgress(Number(match.current_loop), balls);
+    const activeScore = progress.activeScore;
+    const target = progress.target;
 
     response.json({
       id: match.id,
       name: match.name,
       loop: Number(match.current_loop),
-      innings: activeInnings,
+      innings: progress.activeInnings,
+      openInnings: target.innings,
+      openOver: target.over,
+      nextOver: target,
       score: {
         runs: activeScore.runs,
         wickets: activeScore.wickets,
         legalBalls: activeScore.legalBalls,
         overs: activeScore.overs,
         runRate: activeScore.runRate,
-        openOver
+        openOver: target.over
       },
-      openOver,
       inningsScores: [
-        { innings: 1, ...firstScore },
-        { innings: 2, ...secondScore }
+        { innings: 1, ...progress.firstScore },
+        { innings: 2, ...progress.secondScore }
       ],
       recentBalls,
       latestSeq
     });
+  })
+);
+
+matchesRouter.get(
+  "/:id/leaderboard",
+  handle(async (request, response) => {
+    const matchId = String(request.params.id);
+    const matchResult = await query<{ id: string }>(
+      "SELECT id FROM matches WHERE id = $1",
+      [matchId]
+    );
+    if (matchResult.rowCount === 0) {
+      response.status(404).json({ error: "Match not found" });
+      return;
+    }
+
+    const leaderboard = await getLeaderboard(matchId);
+    response.json(leaderboard);
+  })
+);
+
+matchesRouter.post(
+  "/:id/predictions",
+  requireAuth,
+  handle(async (request, response) => {
+    const parsed = predictionSchema.safeParse(request.body);
+    if (!parsed.success) {
+      response.status(400).json({ error: "Invalid input" });
+      return;
+    }
+
+    const matchId = String(request.params.id);
+    const user = request.user;
+    if (!user) {
+      response.status(401).json({ error: "Unauthorized" });
+      return;
+    }
+
+    const client = await getPool().connect();
+    let prediction: PredictionRow | null = null;
+    try {
+      await client.query("BEGIN");
+      // Lock the match row so a ball cannot start the over while we validate/insert.
+      const matchResult = await client.query<MatchRow>(
+        "SELECT id, name, current_loop FROM matches WHERE id = $1 FOR UPDATE",
+        [matchId]
+      );
+      const match = matchResult.rows[0];
+      if (!match) {
+        await client.query("ROLLBACK");
+        response.status(404).json({ error: "Match not found" });
+        return;
+      }
+
+      const ballsResult = await client.query<BallRow>(
+        `SELECT ${BALL_COLUMNS}
+         FROM balls
+         WHERE match_id = $1 AND loop = $2
+         ORDER BY seq ASC`,
+        [match.id, match.current_loop]
+      );
+      const target = getMatchProgress(
+        Number(match.current_loop),
+        ballsResult.rows.map(toBall)
+      ).target;
+
+      if (parsed.data.innings !== target.innings || parsed.data.over !== target.over) {
+        await client.query("ROLLBACK");
+        response.status(409).json({ error: "Only the next over is open for predictions" });
+        return;
+      }
+
+      try {
+        const inserted = await client.query<PredictionRow>(
+          `INSERT INTO predictions (user_id, match_id, loop, innings, over_number, bucket)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           RETURNING id, user_id, match_id, loop, innings, over_number, bucket, score, created_at`,
+          [
+            user.id,
+            match.id,
+            target.loop,
+            target.innings,
+            target.over,
+            parsed.data.bucket
+          ]
+        );
+        prediction = inserted.rows[0];
+      } catch (error) {
+        if (isUniqueViolation(error)) {
+          await client.query("ROLLBACK");
+          response.status(409).json({ error: "You already predicted this over" });
+          return;
+        }
+        throw error;
+      }
+
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+
+    response.json({ prediction: toPrediction(prediction!) });
   })
 );
 

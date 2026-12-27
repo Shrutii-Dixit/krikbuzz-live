@@ -125,3 +125,42 @@ Use `SIM_ENABLED=false` in `.env` for local UI/API checks when sharing the produ
 - Restart resume (temporary match, simulator process stopped and restarted after 1 s): first run stored 4 balls (last seq 409), second run continued to 8 balls (last seq 421), seq strictly increasing, new deliveries continued at `1.5`, `1.6`, `2.1`, `2.2` without resetting.
 - Lease/single-writer probe with two concurrent simulator processes on a temporary match: first logged `lease acquired`, second logged `waiting for another instance to release the lease`; after the first stopped, the second acquired the lease and continued; ball timestamps showed no overlapping writer periods. Temporary matches cleaned up.
 - Production server smoke test with `SIM_ENABLED=false`: `/api/health` 200, `/` served the built client, WebSocket replay after `since` returned `ball:467, ball:468` in order, shutdown clean. No server processes left running.
+
+## Phase 4: Predictions and leaderboard
+
+Status: done locally against the real database; live deploy pending (owner).
+
+### Done
+- Open over definition fixed everywhere: open over is the next over that has not started. Before any delivery it is the current over; once any delivery (including a wide or no-ball) of over N is stored, open = N + 1. During the last over of innings 1, open = innings 2 over 1; after innings 2 ends, open = next loop innings 1 over 1.
+  - `server/src/matches/score.ts`: `computeScore` tracks whether the current over has started; `getMatchProgress` derives the open target including innings/loop changes at start, mid-over and innings end.
+  - `GET /api/matches/:id` returns `openOver`, `openInnings`, `score.openOver` and `nextOver` from this logic.
+  - Prediction locking uses the same `getMatchProgress` target.
+  - Live client (`client/src/lib/liveScore.ts`) mirrors the same rule from each incoming WebSocket ball.
+- `POST /api/matches/:id/predictions` (Bearer auth): zod validation for `{ innings, over, bucket }` (`0-5`, `6-10`, `11+`). Only the next open over is accepted; locks the match row while validating/inserting so a ball cannot start the over mid-request; wrong/started over returns 409; duplicate prediction returns 409 via the unique constraint `(user_id, match_id, loop, innings, over_number)`.
+- Scoring runs in the same database transaction as the ball that ends an over (and at innings end for an all-out): over runs include all deliveries and extras, 10 points for exact bucket, 3 for adjacent, 0 otherwise; only rows with `score IS NULL` are updated, so scoring happens once and is safe across restarts. Unbowled future-over predictions are set to 0 when an innings ends early.
+- `GET /api/matches/:id/leaderboard` returns ranked fans (`rank`, `userId`, `name`, `score`, `predictions`, `scored`), public.
+- WebSocket hub reuses the existing ball broadcast path and pushes `{ "type": "leaderboard", "matchId": "...", "leaderboard": [...] }` after over-end scoring, without changing ball replay/dedupe semantics.
+- Client Phase 4 UI: signup/login/logout (`useAuth`, `AuthPanel`), prediction panel with open/locked/submitted states and 409 handling, leaderboard updated from REST and WebSocket messages, auth/session in `localStorage`.
+- Ball feed notation fixed: `formatCricketDelivery(over, ball)` shows cricket notation like `12.5` for stored 1-based over 13, ball 5 (and `19.6`, `0.1`), so it matches the scoreboard. Stored over numbers stay 1-based.
+- Tests: `server/test/score.test.ts` (start of over, mid over, wide/no-ball starts over, over 13 -> open 14, last over innings 1 -> innings 2 over 1, innings end/loop), `server/test/predictions.test.ts` (bucket/points rules, 401/400/404, locked over 409, duplicate 409, wide locks over, last-over transition, API openOver, leaderboard, real simulator transaction flow with fake DB for exact/adjacent/zero, extras, all-out), `client/src/lib/liveScore.test.ts` (feed notation and live open-over updates), `server/test/ws.test.ts` (leaderboard broadcast). Total: 47 tests in 7 files.
+
+### Pending
+- Owner deploys Phase 4 to Render, verifies predictions, leaderboard, WebSocket leaderboard updates and the two UI fixes on the live link, then ticks the matching README boxes.
+
+### How to test locally
+```bash
+npm install --include=dev
+npm run build
+npm test
+npm run dev
+# open http://localhost:5173
+# sign up, predict the open over, check lock/duplicate states, watch leaderboard update when an over ends
+# ball feed should show 12.5 for over 13's 5th ball, scoreboard 12.5, open over 14
+```
+For API checks: `POST /api/auth/signup`, then `POST /api/matches/demo/predictions` with `Authorization: Bearer <token>` and `{ "innings": 1, "over": <next open over>, "bucket": "0-5" }`; a second prediction for the same over or a started over returns 409. Use `SIM_ENABLED=false` when testing against the shared production database (admin simulate still bowls balls).
+
+### Verified locally
+- `npm run build` passed.
+- `npm test` passed: 47 tests in 7 files.
+- `npm audit --omit=dev`: 0 vulnerabilities.
+- Real-database smoke test with temporary match and temporary users (all cleaned up afterwards): initial `openOver=1`; after one ball score `0.1` and `nextOver` was innings 1 over 2; duplicate prediction returned 409; predicting the started over returned 409; next-over predictions stored; over 1 actual 7 runs scored predicted `0-5` as 3; over 2 actual 4 runs including a wide scored predicted `0-5` as 10 (exact) and `11+` as 0, leaderboard ranked 13 and 0; real `balls` response contained the wide in over 2. Temporary match/users removed and no servers left running.

@@ -1,3 +1,4 @@
+import { formatCricketDelivery } from "../lib/liveScore";
 import type { Ball } from "../lib/types";
 
 function eventLabel(ball: Ball): string {
@@ -62,8 +63,8 @@ export function BallFeed({ balls }: { balls: Ball[] }) {
               key={ball.seq}
               className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-900 px-3 py-2.5"
             >
-              <span className="w-9 shrink-0 font-mono text-xs text-slate-500">
-                {ball.over}.{ball.ball}
+              <span className="w-10 shrink-0 font-mono text-xs text-slate-500">
+                {formatCricketDelivery(ball.over, ball.ball)}
               </span>
               <div className="min-w-0 flex-1">
                 <p className={`truncate text-sm font-medium ${ball.wicket ? "text-red-300" : "text-slate-100"}`}>

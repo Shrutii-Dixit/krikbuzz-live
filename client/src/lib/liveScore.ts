@@ -1,4 +1,24 @@
-import type { Ball, MatchState } from "./types";
+import type { Ball, MatchState, OpenTarget, Score } from "./types";
+
+export function formatCricketDelivery(over: number, ball: number): string {
+  // Stored over is 1-based; cricket notation is completed overs + ball in over.
+  return `${over - 1}.${ball}`;
+}
+
+function targetAfterBall(ball: Ball, score: Score): OpenTarget {
+  const inningsDone = score.legalBalls >= 120 || score.wickets >= 10;
+  if (ball.innings === 1) {
+    if (inningsDone || ball.over >= 20) {
+      return { loop: ball.loop, innings: 2, over: 1 };
+    }
+    return { loop: ball.loop, innings: 1, over: ball.over + 1 };
+  }
+
+  if (inningsDone || ball.over >= 20) {
+    return { loop: ball.loop + 1, innings: 1, over: 1 };
+  }
+  return { loop: ball.loop, innings: 2, over: ball.over + 1 };
+}
 
 // Mirrors the server's scoring rules so the scoreboard can update from one live ball.
 export function applyBallToMatch(previous: MatchState, ball: Ball): MatchState {
@@ -14,22 +34,25 @@ export function applyBallToMatch(previous: MatchState, ball: Ball): MatchState {
   const completedOvers = Math.floor(legalBalls / 6);
   const ballsInOver = legalBalls % 6;
   const runRate = legalBalls === 0 ? 0 : Number(((runs * 6) / legalBalls).toFixed(2));
-  const inningsDone = legalBalls >= 120 || wickets >= 10;
-  const openOver = inningsDone ? null : completedOvers + 1;
+  const scoreBeforeTarget: Score = {
+    runs,
+    wickets,
+    legalBalls,
+    overs: `${completedOvers}.${ballsInOver}`,
+    runRate,
+    openOver: null
+  };
+  const target = targetAfterBall(ball, scoreBeforeTarget);
+  const score: Score = { ...scoreBeforeTarget, openOver: target.over };
 
   return {
     ...previous,
     loop: ball.loop,
     innings: ball.innings,
-    score: {
-      runs,
-      wickets,
-      legalBalls,
-      overs: `${completedOvers}.${ballsInOver}`,
-      runRate,
-      openOver
-    },
-    openOver,
+    score,
+    openInnings: target.innings,
+    openOver: target.over,
+    nextOver: target,
     latestSeq: ball.seq
   };
 }
